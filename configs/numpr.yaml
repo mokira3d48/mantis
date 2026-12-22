@@ -59,18 +59,18 @@ train:
 
   # How the pictures are served to the model. The tests use this section too.
   loader:
-    batch_size: 32
+    batch_size: 48
     # This number of helpers prepare the pictures while the model works.
     workers: 4
 
   # AdamW, the method which corrects the model after each batch.
   optimizer:
-    learning_rate: 0.001
-    weight_decay: 0.0005
+    learning_rate: 0.004
+    weight_decay: 0.02
 
   # The learning rate rises during the warm-up, then it falls slowly (a cosine).
   scheduler:
-    warmup_epochs: 10
+    warmup_epochs: 3
 
   # The smooth copy of the model (EMA), which is the one validated and saved.
   ema:
