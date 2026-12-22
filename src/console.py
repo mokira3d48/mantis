@@ -1,7 +1,10 @@
 """Choose how the messages of loguru look, on the screen and in ".log" files.
 
-    on the screen       info [checkpoint]: ...
-    in a ".log" file    2026-12-22 18:02:11 info [checkpoint]: ...
+    on the screen       info    [checkpoint]: ...
+                        success [train]: ...
+    in a ".log" file    2026-12-22 18:02:11 info    [checkpoint]: ...
+
+    Spaces follow the short words, so that every "[" starts in the same column.
 
     On a terminal the first word is coloured: "info" in blue, "success" in green,
     "warning" in yellow, "error" in red and "critical" on a red background. The
@@ -28,12 +31,17 @@ from tqdm import tqdm
 # The hidden codes which give a colour to the text of a terminal.
 COLOUR_CODE = re.compile(r"\x1b\[[0-9;]*m")
 
+# The number of letters of "success" and "warning", to which shorter words are padded.
+LEVEL_WIDTH = 7
+
 
 def screen_pattern(record: dict) -> str:
     """Give the pattern of one message: its level, its module and its text."""
     # Loguru writes the levels in capital letters, so we make a small copy.
     record["extra"]["kind"] = record["level"].name.lower()
-    return "<level>{extra[kind]}</level> [{module}]: {message}\n{exception}"
+    # These spaces align the modules. They stay outside the colour of the level.
+    record["extra"]["gap"] = " " * (LEVEL_WIDTH - len(record["extra"]["kind"]))
+    return "<level>{extra[kind]}</level>{extra[gap]} [{module}]: {message}\n{exception}"
 
 
 def file_pattern(record: dict) -> str:

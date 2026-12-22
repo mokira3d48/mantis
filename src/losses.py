@@ -114,8 +114,8 @@ def compute_loss(model: torch.nn.Module, outputs: dict, batch: dict, config: dic
         "heat": focal_loss(outputs["heat"], targets["heat"]),
         "size": cell_loss(outputs["size"], targets, "size"),
         "offset": cell_loss(outputs["offset"], targets, "offset"),
-        "class": class_loss(model, outputs["features"], batch, config["train"]),
+        "class": class_loss(model, outputs["features"], batch, config["train"]["loss"]),
     }
-    total: torch.Tensor = sum(config["loss"][name] * value for name, value in parts.items())
+    total: torch.Tensor = sum(config["train"]["loss"][name] * value for name, value in parts.items())
 
     return total, parts

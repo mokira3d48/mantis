@@ -64,3 +64,64 @@ def test_a_wrong_validation_share_is_refused(toy_config_file: Path, value: str) 
     """The share must be a number between 0 and 1, without the two ends."""
     with pytest.raises(ValueError, match="val_from_test"):
         load_config(str(toy_config_file), (f"data.val_from_test={value}",))
+
+
+def test_each_part_of_the_training_has_its_section(toy_config_file: Path) -> None:
+    """A setting of the optimiser is changed in the section of the optimiser."""
+    change: str = "train.optimizer.learning_rate=0.5"
+    config: dict = load_config(str(toy_config_file), (change,))
+
+    assert config["train"]["optimizer"]["learning_rate"] == 0.5
+
+
+@pytest.mark.parametrize("name", ["train.learning_rate", "train.optimizer.speed", "epochs",
+                                  "train.epochs.first", "optimizer.learning_rate"])
+def test_a_name_which_leads_nowhere_is_refused(toy_config_file: Path, name: str) -> None:
+    """Every part of the name must exist."""
+    with pytest.raises(ValueError, match="does not exist"):
+        load_config(str(toy_config_file), (f"{name}=1",))
+
+
+def test_a_setting_left_in_train_is_refused(toy_config_file: Path) -> None:
+    """An old line must not be ignored without a word."""
+    config: dict = yaml.safe_load(toy_config_file.read_text())
+
+    config["train"]["learning_rate"] = 0.5
+    toy_config_file.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="learning_rate"):
+        load_config(str(toy_config_file))
+
+
+def test_a_missing_part_of_the_training_is_named(toy_config_file: Path) -> None:
+    """A file without the section of the optimiser gives a clear message."""
+    config: dict = yaml.safe_load(toy_config_file.read_text())
+
+    del config["train"]["optimizer"]
+    toy_config_file.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="lacks these sections: optimizer"):
+        load_config(str(toy_config_file))
+
+
+def test_the_picture_settings_are_inside_data(toy_config_file: Path) -> None:
+    """The cleaning and the random changes are parts of the section "data"."""
+    change: str = "data.preprocess.threshold=false"
+    config: dict = load_config(str(toy_config_file), (change,))
+
+    assert config["data"]["preprocess"]["threshold"] is False
+    assert "rotation" in config["data"]["augment"]
+
+
+def test_a_missing_part_of_data_is_named(toy_config_file: Path) -> None:
+    """A file without the section of the cleaning gives a clear message."""
+    config: dict = yaml.safe_load(toy_config_file.read_text())
+
+    del config["data"]["preprocess"]
+    toy_config_file.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="lacks these sections: preprocess"):
+        load_config(str(toy_config_file))
+
+
+def test_the_choice_about_empty_labels_is_true_or_false(toy_config_file: Path) -> None:
+    """Another word would be read as true, so it is refused."""
+    with pytest.raises(ValueError, match="keep_empty"):
+        load_config(str(toy_config_file), ("data.filter.keep_empty=maybe",))

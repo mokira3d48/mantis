@@ -3,8 +3,8 @@
     python src/train.py --config configs/numpr.yaml
     python src/train.py --config configs/numpr.yaml --set train.epochs=5
 
-A training which has stopped is continued when "train.resume" is true in the
-settings file.
+A training which has stopped is continued when "train.checkpoint.resume" is
+true in the settings file. When there is no checkpoint, a new one starts.
 
     for each epoch:
         learn --> validate --> history --> best model? --> checkpoint --> curves
@@ -21,12 +21,14 @@ import yaml
 from loguru import logger
 
 from architecture import describe_model
-from checkpoint import restore, save_best, save_checkpoint
+from checkpoint import (find_checkpoint, restore, save_best, save_checkpoint,
+                        set_results_aside)
 from config import load_config
 from console import log_to_file, use_loguru
-from dataset import build_loader, read_dataset, split_test_set
+from dataset import build_loader, split_test_set
 from engine import (make_ema, make_optimizer, make_scheduler, train_one_epoch,
                     validate)
+from filtering import filter_folder
 from history import write_history
 from model import build_model
 from plots import plot_history, render_epoch
@@ -46,10 +48,11 @@ def parse_arguments(words: list | None = None) -> argparse.Namespace:
 def prepare_data(config: dict) -> tuple:
     """Build the training loader and the validation loader.
 
-    All the pictures of the training folder are learned. The validation uses a
-    share of the test folder, which the final test then leaves aside.
+    Both folders are filtered first. All the pictures of the training folder which
+    are kept are learned. The validation uses a share of the test folder, which
+    the final test then leaves aside.
     """
-    training: list = read_dataset(config["data"]["train_data"])
+    _, training = filter_folder(config["data"]["train_data"], config["data"])
     _, validation = split_test_set(config["data"])
 
     logger.info(f"We train on {len(training)} pictures of the training folder and validate "
@@ -60,7 +63,7 @@ def prepare_data(config: dict) -> tuple:
 def create_run(config: dict, steps: int) -> dict:
     """Create the model and everything that changes during the training."""
     model: torch.nn.Module = build_model(config)
-    optimizer: torch.optim.Optimizer = make_optimizer(model, config["train"])
+    optimizer: torch.optim.Optimizer = make_optimizer(model, config["train"]["optimizer"])
 
     return {
         "model": model, "ema": make_ema(model), "optimizer": optimizer,
@@ -70,27 +73,29 @@ def create_run(config: dict, steps: int) -> dict:
 
 
 def start_folder(run: dict, config: dict) -> Path:
-    """Prepare the output folder, and load the last checkpoint if asked.
+    """Prepare the output folder, and load its checkpoint if there is one.
 
-    "train.resume" asks for it. A new training never writes over the results of
-    an older one.
+    A new training starts whenever there is no checkpoint. With a checkpoint,
+    "train.checkpoint.resume" must be true, so that it is never written over.
     """
     folder: Path = Path(config["output"]["folder"])
-    last: Path = folder / "checkpoints" / "last.pt"
-    resume: bool = config["train"].get("resume", False)
+    found: Path | None = find_checkpoint(folder)
+    resume: bool = config["train"]["checkpoint"].get("resume", False)
+    aside: Path | None = None
 
-    if resume and not last.exists():
-        raise FileNotFoundError(
-            f"There is no training to continue in {folder}. Set train.resume to false "
-            "to start a new one."
-        )
-    if resume:
-        restore(run, last, config)
-    elif last.exists():
+    if found and not resume:
         raise FileExistsError(
-            f"The folder {folder} already holds a training. Set train.resume to true to "
-            "continue it, or choose another output.folder."
+            f"The folder {folder} already holds a training. Set train.checkpoint.resume to "
+            "true to continue it, or choose another output.folder."
         )
+    if found:
+        restore(run, found, config)
+    else:
+        aside = set_results_aside(folder)
+    if resume and not found:
+        logger.warning(f"There is no checkpoint in {folder}, so a new training starts.")
+    if aside:
+        logger.warning(f"The results of an older training were moved to {aside}.")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     return folder
@@ -129,7 +134,7 @@ def keep_if_best(run: dict, summary: dict, drawn: tuple, config: dict, folder: P
     The validation is drawn only then, so the newest folder of "renders" always
     shows the model which is saved in "best.pt".
     """
-    metric: str = config["train"]["best_metric"]
+    metric: str = config["train"]["checkpoint"]["best_metric"]
 
     if not summary[metric] > run["best"]:
         logger.info("The best model did not change.")
@@ -158,7 +163,7 @@ def finish_epoch(run: dict, results: tuple, config: dict, folder: Path) -> None:
 def announce(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
     """Tell what is going to be trained, for how long and where it is written."""
     count: int = sum(value.numel() for value in run["model"].parameters())
-    keep: int | None = config["train"].get("keep_checkpoints")
+    keep: int | None = config["train"]["checkpoint"].get("keep")
     rotation: str = ("Every checkpoint is kept." if keep is None else
                      f"Old checkpoints are deleted, and the newest {keep} are kept.")
 

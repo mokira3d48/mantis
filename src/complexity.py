@@ -52,7 +52,7 @@ def watch_layers(model: torch.nn.Module, totals: dict) -> None:
 @torch.no_grad()
 def count_network(config: dict) -> dict:
     """Run the fused model once and give the multiply-adds of each part."""
-    size: int = config["preprocess"]["input_size"]
+    size: int = config["data"]["preprocess"]["input_size"]
     characters: int = config["model"]["max_detections"]
     model: torch.nn.Module = fuse_model(build_model(config))
     totals: dict = {}
@@ -65,7 +65,7 @@ def count_network(config: dict) -> dict:
 
 def other_operations(config: dict) -> int:
     """Count the additions of the neck and the reading of the points."""
-    size: int = config["preprocess"]["input_size"]
+    size: int = config["data"]["preprocess"]["input_size"]
     width: int = config["model"]["neck_channels"]
     stages: int = len(config["model"]["blocks"])
     # The neck adds one view at every stage but the last one, from 1/4 of the size.
@@ -77,7 +77,7 @@ def other_operations(config: dict) -> int:
 
 def count_operations(config: dict) -> dict:
     """Give the operations of each part and their total, for one picture."""
-    size: int = config["preprocess"]["input_size"]
+    size: int = config["data"]["preprocess"]["input_size"]
     report: dict = {"cleaning": PREPARATION_PER_PIXEL * size * size}
 
     report.update({name: 2 * macs for name, macs in count_network(config).items()})

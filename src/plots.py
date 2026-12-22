@@ -168,7 +168,7 @@ def draw_panel(axis: plt.Axes, picture: str, prediction: dict, truth: dict,
     """
     names: list = config["data"]["class_names"]
     image: Image.Image = Image.open(picture)
-    _, width, height = fit_size(image.width, image.height, config["preprocess"]["input_size"])
+    _, width, height = fit_size(image.width, image.height, config["data"]["preprocess"]["input_size"])
     shown: np.ndarray = prediction["scores"] >= config["eval"]["score_threshold"]
     scale: np.ndarray = np.empty(0)
     box: np.ndarray = np.empty(0)

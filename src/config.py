@@ -15,7 +15,12 @@ from pathlib import Path
 
 import yaml
 
-SECTIONS = ("data", "preprocess", "augment", "model", "train", "loss", "eval", "output")
+SECTIONS = ("data", "model", "train", "eval", "output")
+# The section "data" also holds one section for each thing done with the pictures.
+DATA_PARTS = ("preprocess", "augment", "filter")
+# The section "train" holds these values, and one section for each of its parts.
+TRAIN_VALUES = ("epochs", "threads", "seed")
+TRAIN_PARTS = ("loader", "optimizer", "scheduler", "ema", "loss", "checkpoint")
 
 
 def read_yaml(path: Path) -> dict:
@@ -35,14 +40,31 @@ def check_sections(config: dict, path: Path) -> None:
         raise ValueError(f"The file {path} lacks these sections: {', '.join(missing)}.")
 
 
-def apply_override(config: dict, override: str) -> None:
-    """Change one setting from a text such as "train.epochs=5"."""
-    name, _, text = override.partition("=")
-    section, _, key = name.partition(".")
+def check_data(data: dict) -> None:
+    """Check that the sections about the pictures are inside "data"."""
+    missing: list = [name for name in DATA_PARTS if not isinstance(data.get(name), dict)]
 
-    if section not in config or key not in config[section]:
+    if missing:
+        raise ValueError(f"The section data lacks these sections: {', '.join(missing)}.")
+    if type(data["filter"].get("keep_empty")) is not bool:
+        raise ValueError("The setting data.filter.keep_empty must be true or false.")
+
+
+def apply_override(config: dict, override: str) -> None:
+    """Change one setting from a text such as "train.optimizer.learning_rate=0.1".
+
+    The dots of the name lead from a section to the sections inside it.
+    """
+    name, _, text = override.partition("=")
+    *sections, key = name.split(".")
+    place: object = config
+    section: str = ""
+
+    for section in sections:
+        place = place.get(section) if isinstance(place, dict) else None
+    if not sections or not isinstance(place, dict) or key not in place:
         raise ValueError(f"The setting '{name}' does not exist.")
-    config[section][key] = yaml.safe_load(text)
+    place[key] = yaml.safe_load(text)
 
 
 def read_class_names(path: Path) -> list:
@@ -71,12 +93,27 @@ def check_datasets(data: dict) -> None:
             raise ValueError(f"The class names of {own_file} differ from the classes file.")
 
 
-def check_rotation(train: dict) -> None:
+def check_train(train: dict) -> None:
+    """Check that each part of the training has its section.
+
+    A setting which has no place in "train" is refused, instead of being ignored.
+    A learning rate, for example, belongs to "train.optimizer".
+    """
+    extra: list = [name for name in train if name not in TRAIN_VALUES + TRAIN_PARTS]
+    missing: list = [name for name in TRAIN_PARTS if not isinstance(train.get(name), dict)]
+
+    if extra:
+        raise ValueError(f"The section train has unknown settings: {', '.join(extra)}.")
+    if missing:
+        raise ValueError(f"The section train lacks these sections: {', '.join(missing)}.")
+
+
+def check_rotation(checkpoint: dict) -> None:
     """Check how many checkpoints to keep, because a wrong value deletes files."""
-    keep: object = train.get("keep_checkpoints")
+    keep: object = checkpoint.get("keep")
 
     if keep is not None and (type(keep) is not int or keep < 0):
-        raise ValueError("The setting train.keep_checkpoints must be null or a whole "
+        raise ValueError("The setting train.checkpoint.keep must be null or a whole "
                          "number which is 0 or more.")
 
 
@@ -104,7 +141,9 @@ def load_config(path: str, overrides: tuple = ()) -> dict:
     check_sections(config, Path(path))
     for override in overrides:
         apply_override(config, override)
-    check_rotation(config["train"])
+    check_data(config["data"])
+    check_train(config["train"])
+    check_rotation(config["train"]["checkpoint"])
     check_split(config["data"])
     config["data"]["class_names"] = read_class_names(
         Path(config["data"]["classes_file"]).expanduser()

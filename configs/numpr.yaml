@@ -1,6 +1,6 @@
 # These are the settings of the experiment on the NumPR number plates.
 # Every value can also be changed from the command line, for example with
-# "--set train.epochs=5".
+# "--set train.epochs=5" or "--set train.optimizer.learning_rate=0.002".
 
 data:
   # This file gives the names of the classes. All the datasets must number them in this way.
@@ -8,32 +8,41 @@ data:
   # Each of these two folders holds "images" and "labels".
   train_data: "/home/dr_mokira/Datasets/NumPR/train"
   test_data: "/home/dr_mokira/Datasets/NumPR/test"
-  # There is no validation folder, so we keep this share of the training pictures.
-  val_fraction: 0.1
+  # The validation uses this share of the test pictures, a number between 0 and 1.
+  # The final test uses all the other test pictures.
+  val_from_test: 0.5
   split_seed: 42
 
-preprocess:
-  input_size: 256
-  # Set this value to false to test the model without the threshold step.
-  threshold: true
-  # The window is the side of the small area around each pixel.
-  window: 63
-  # A pixel is ink when it is darker than its area by at least this amount.
-  offset: 0.05
+  preprocess:
+    input_size: 128
+    # Set this value to false to test the model without the threshold step.
+    threshold: true
+    # The window is the side of the small area around each pixel.
+    window: 63
+    # A pixel is ink when it is darker than its area by at least this amount.
+    offset: 0.05
 
-augment:
-  # These values change the training pictures, so the model meets many situations.
-  scale: [0.55, 1.15]
-  stretch: [0.7, 1.5]
-  rotation: 18.0
-  shear: 8.0
-  brightness: 0.2
-  contrast: 0.4
-  noise: 0.04
-  invert_probability: 0.1
-  # Some pictures lose details, as when a small plate is enlarged.
-  blur_probability: 0.3
-  blur_factor: [1.5, 3.0]
+  augment:
+    # These values change the training pictures, so the model meets many situations.
+    scale: [0.55, 1.15]
+    stretch: [0.7, 1.5]
+    rotation: 18.0
+    shear: 8.0
+    brightness: 0.2
+    contrast: 0.4
+    noise: 0.04
+    invert_probability: 0.1
+    # Some pictures lose details, as when a small plate is enlarged.
+    blur_probability: 0.3
+    blur_factor: [1.5, 3.0]
+
+  # At the start, the pictures of both folders are checked. Those which are damaged,
+  # have no label file, have a wrong label or copy another picture are left out.
+  # Each folder keeps the list of the pictures which work in "cache.json".
+  filter:
+    # false also leaves out the pictures whose label file is empty. In NumPR,
+    # some of them show letters which have no box.
+    keep_empty: true
 
 model:
   # There is one number for the first layer and one for each of the four stages.
@@ -44,30 +53,49 @@ model:
   max_detections: 128
 
 train:
-  epochs: 100
-  # Set this value to true to continue the training saved in the output folder.
-  resume: true
-  # A checkpoint is saved at every epoch. Only this number of the newest ones is
-  # kept, and the older ones are deleted. Write "null" to keep them all.
-  keep_checkpoints: 3
-  batch_size: 32
-  learning_rate: 0.004
-  weight_decay: 0.02
-  warmup_epochs: 3
-  ema_decay: 0.998
-  box_jitter: 0.1
-  label_smoothing: 0.05
-  workers: 4
+  epochs: 600
   threads: 4
   seed: 42
-  # The best model is chosen with this value, which can be "map50" or "map50_95".
-  best_metric: map50_95
 
-loss:
-  heat: 1.0
-  size: 1.0
-  offset: 1.0
-  class: 1.0
+  # How the pictures are served to the model. The tests use this section too.
+  loader:
+    batch_size: 32
+    # This number of helpers prepare the pictures while the model works.
+    workers: 4
+
+  # AdamW, the method which corrects the model after each batch.
+  optimizer:
+    learning_rate: 0.001
+    weight_decay: 0.0005
+
+  # The learning rate rises during the warm-up, then it falls slowly (a cosine).
+  scheduler:
+    warmup_epochs: 10
+
+  # The smooth copy of the model (EMA), which is the one validated and saved.
+  ema:
+    decay: 0.998
+
+  loss:
+    # The weight of each of the four errors in the total.
+    heat: 1.0
+    size: 1.0
+    offset: 1.0
+    class: 1.0
+    # The true boxes are moved a little when the model learns to name them.
+    box_jitter: 0.1
+    # A small doubt is kept on each true name, so the model is not too sure.
+    label_smoothing: 0.05
+
+  checkpoint:
+    # true continues the training saved in the output folder. When that folder holds
+    # no checkpoint, a new training starts.
+    resume: true
+    # A checkpoint is saved at every epoch. Only this number of the newest ones is
+    # kept, and the older ones are deleted. Write "null" to keep them all.
+    keep: 3
+    # The best model is chosen with this value, which can be "map50" or "map50_95".
+    best_metric: map50_95
 
 eval:
   # A very low minimum score is needed to compute the mAP correctly.
@@ -76,6 +104,9 @@ eval:
   score_threshold: 0.3
   nms_iou: 0.6
   examples: 24
+  # When an epoch beats the best score, this number of validation pictures is drawn
+  # with their boxes, next to the graphs of that epoch. Write 0 to draw nothing.
+  epoch_pictures: 12
 
 output:
   folder: runs/numpr

@@ -10,12 +10,15 @@ A "run" is a dictionary which holds the model, its smooth copy (EMA), the
 optimiser, the scheduler and the history.
 """
 
+import time
 from pathlib import Path
 
 import torch
 from loguru import logger
 
 STATEFUL = ("model", "ema", "optimizer", "scheduler")
+# What a training writes besides its checkpoints and its log.
+RESULTS = ("best.pt", "history.json", "history.csv", "config.yaml", "plots", "renders")
 
 
 def save_file(state: dict, path: Path) -> None:
@@ -28,8 +31,17 @@ def save_file(state: dict, path: Path) -> None:
 
 
 def load_file(path: Path) -> dict:
-    """Read a saved file. Only plain data is accepted, never hidden code."""
-    return torch.load(path, map_location="cpu", weights_only=True)
+    """Read a saved file. Only plain data is accepted, never hidden code.
+
+    Older files kept the settings "preprocess" apart. They are moved under
+    "data", where the program now looks for them.
+    """
+    state: dict = torch.load(path, map_location="cpu", weights_only=True)
+    config: dict = state.get("config", {})
+
+    if "preprocess" in config:
+        config["data"]["preprocess"] = config.pop("preprocess")
+    return state
 
 
 def run_state(run: dict, config: dict) -> dict:
@@ -64,6 +76,39 @@ def remove_old_checkpoints(folder: Path, newest: int, keep: int | None) -> None:
             path.unlink()
 
 
+def find_checkpoint(folder: Path) -> Path | None:
+    """Give the checkpoint to continue from, or None when there is none.
+
+    "last.pt" comes first. Without it, the numbered file of the latest epoch is
+    taken.
+    """
+    checkpoints: Path = folder / "checkpoints"
+    numbered: list = [path for path in checkpoints.glob("epoch_*.pt")
+                      if path.stem.removeprefix("epoch_").isdigit()]
+
+    if (checkpoints / "last.pt").exists():
+        return checkpoints / "last.pt"
+    return max(numbered, key=lambda path: int(path.stem.removeprefix("epoch_")), default=None)
+
+
+def set_results_aside(folder: Path) -> Path | None:
+    """Move the results which have no checkpoint into a folder of their own.
+
+    A new training would write over them, and here nothing is deleted. The
+    result is the new folder, or None when there was nothing to keep.
+    """
+    aside: Path = folder / f"previous_{time.strftime('%Y-%m-%d_%H-%M-%S')}"
+    name: str = ""
+
+    if not any((folder / name).exists() for name in ("best.pt", "history.json")):
+        return None
+    aside.mkdir()
+    for name in RESULTS:
+        if (folder / name).exists():
+            (folder / name).rename(aside / name)
+    return aside
+
+
 def save_checkpoint(run: dict, config: dict, folder: Path) -> None:
     """Save the state at the end of an epoch, then delete the oldest files.
 
@@ -74,7 +119,7 @@ def save_checkpoint(run: dict, config: dict, folder: Path) -> None:
 
     save_file(state, checkpoints / f"epoch_{run['epoch']:03d}.pt")
     save_file(state, checkpoints / "last.pt")
-    remove_old_checkpoints(checkpoints, run["epoch"], config["train"].get("keep_checkpoints"))
+    remove_old_checkpoints(checkpoints, run["epoch"], config["train"]["checkpoint"].get("keep"))
     logger.info(f"The checkpoint of epoch {run['epoch']} was saved successfully.")
 
 

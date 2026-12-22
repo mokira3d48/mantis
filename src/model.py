@@ -189,7 +189,7 @@ def build_model(config: dict) -> CharNet:
     """Create the detector described by the settings."""
     classes: int = len(config["data"]["class_names"])
 
-    return CharNet(classes, config["model"], config["preprocess"]["input_size"])
+    return CharNet(classes, config["model"], config["data"]["preprocess"]["input_size"])
 
 
 def fuse_model(model: nn.Module) -> nn.Module:

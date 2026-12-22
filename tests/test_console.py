@@ -28,7 +28,7 @@ def test_warnings_and_errors_go_through_loguru(monkeypatch: pytest.MonkeyPatch,
     sys.excepthook(KeyboardInterrupt, KeyboardInterrupt(), None)
     logger.remove(screen)
     shown = capsys.readouterr().err
-    assert "info [test_console]: hello\n" in shown
+    assert "info    [test_console]: hello\n" in shown
     assert "warning [console]: UserWarning: an old habit (at module.py, line 7)" in shown
     assert "ValueError: a broken setting" in shown
     assert "stopped from the keyboard" in shown
@@ -53,10 +53,11 @@ def test_only_the_level_word_is_coloured(monkeypatch: pytest.MonkeyPatch,
     logger.error("broken")
     logger.remove(screen)
     shown = capsys.readouterr().err
-    assert all(f"{colour}{bold}{level}{plain} [test_console]: {text}\n" in shown
-               for colour, level, text in
-               ((blue, "info", "fine"), (green, "success", "done"),
-                (yellow, "warning", "careful"), (red, "error", "broken")))
+    # The spaces which align the modules come after the coloured word.
+    assert all(f"{colour}{bold}{level}{plain}{gap} [test_console]: {text}\n" in shown
+               for colour, level, gap, text in
+               ((blue, "info", "   ", "fine"), (green, "success", "", "done"),
+                (yellow, "warning", "", "careful"), (red, "error", "  ", "broken")))
 
 
 def test_the_report_of_an_error_has_no_colour(monkeypatch: pytest.MonkeyPatch,
@@ -88,6 +89,6 @@ def test_a_log_file_is_dated_and_completed(tmp_path: Path) -> None:
         logger.info(message)
         logger.remove(record)
     assert re.fullmatch(
-        r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d info \[test_console\]: (first|second)\n){2}",
+        r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d info    \[test_console\]: (first|second)\n){2}",
         path.read_text(encoding="utf-8"),
     )

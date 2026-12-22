@@ -53,7 +53,7 @@ def describe_model(model: CharNet, config: dict) -> str:
     The model is not changed: torchinfo runs it in evaluation mode, on an empty
     picture, and then gives it back its former mode.
     """
-    size: int = config["preprocess"]["input_size"]
+    size: int = config["data"]["preprocess"]["input_size"]
     whole: WholeDetector = WholeDetector(model, config["model"]["max_detections"])
 
     # The new wrapper takes the mode of the model, so that this mode comes back.

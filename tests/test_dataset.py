@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 from config import load_config
-from dataset import (build_loader, list_samples, parse_line, read_label,
-                     split_by_source, split_test_set)
+from dataset import build_loader, split_by_source, split_test_set
+from filtering import filter_folder
+from labels import parse_line, read_label
 
 
 def test_a_box_line_is_read() -> None:
@@ -30,22 +31,6 @@ def test_an_empty_label_has_no_row(tmp_path: Path) -> None:
     assert read_label(path).shape == (0, 5)
 
 
-def test_damaged_pictures_are_skipped(tmp_path: Path) -> None:
-    """A broken file, or a picture without label, does not stop the work."""
-    (tmp_path / "images").mkdir()
-    (tmp_path / "labels").mkdir()
-    (tmp_path / "images" / "broken.jpg").write_bytes(b"not a picture")
-    (tmp_path / "labels" / "broken.txt").write_text("")
-    (tmp_path / "images" / "alone.jpg").write_bytes(b"no label")
-    (tmp_path / "images" / "good.png").write_bytes(
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00"
-        b"\x00\x00\x00:~\x9bU\x00\x00\x00\nIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q"
-        b"\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
-    (tmp_path / "labels" / "good.txt").write_text("")
-    assert [path.name for path in list_samples(tmp_path)] == ["good.png"]
-
-
 def test_copies_of_a_photo_stay_together() -> None:
     """No photo is shared between the two groups."""
     paths: list = [Path(f"photo{index // 3}.rf.{index}.jpg") for index in range(30)]
@@ -58,7 +43,8 @@ def test_copies_of_a_photo_stay_together() -> None:
 
 def test_a_share_which_leaves_no_final_test_is_refused(toy_root: Path) -> None:
     """With almost the whole test folder for validation, the program stops."""
-    data: dict = {"test_data": str(toy_root / "test"), "val_from_test": 0.99, "split_seed": 1}
+    data: dict = {"test_data": str(toy_root / "test"), "val_from_test": 0.99, "split_seed": 1,
+                  "class_names": ["0", "1"], "filter": {"keep_empty": False}}
 
     with pytest.raises(ValueError, match="final test"):
         split_test_set(data)
@@ -67,7 +53,7 @@ def test_a_share_which_leaves_no_final_test_is_refused(toy_root: Path) -> None:
 def test_batches_have_the_right_shape(toy_config_file: Path, toy_root: Path) -> None:
     """A batch stacks the pictures and keeps one list of boxes per picture."""
     config: dict = load_config(str(toy_config_file))
-    paths: list = list_samples(toy_root / "train")
+    _, paths = filter_folder(config["data"]["train_data"], config["data"])
     batch: dict = next(iter(build_loader(paths, config, False)))
 
     assert batch["images"].shape == (6, 1, 128, 128)
@@ -78,7 +64,7 @@ def test_batches_have_the_right_shape(toy_config_file: Path, toy_root: Path) -> 
 def test_training_pictures_change(toy_config_file: Path, toy_root: Path) -> None:
     """The same picture is different each time the model studies it."""
     config: dict = load_config(str(toy_config_file))
-    loader = build_loader(list_samples(toy_root / "train"), config, True)
-    dataset = loader.dataset
+    _, paths = filter_folder(config["data"]["train_data"], config["data"])
+    dataset = build_loader(paths, config, True).dataset
 
     assert not np.array_equal(dataset[0]["image"].numpy(), dataset[0]["image"].numpy())

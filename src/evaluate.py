@@ -53,7 +53,8 @@ def load_model(weights: Path, config: dict) -> tuple:
 
     if saved["data"]["class_names"] != config["data"]["class_names"]:
         raise ValueError("The classes of the saved model differ from those of the datasets.")
-    config = {**config, "model": saved["model"], "preprocess": saved["preprocess"]}
+    config = {**config, "model": saved["model"],
+              "data": {**config["data"], "preprocess": saved["data"]["preprocess"]}}
     # The pictures which chose this model must stay out of its final test.
     if "val_from_test" in saved["data"]:
         config["data"] = {**config["data"], "val_from_test": saved["data"]["val_from_test"],
@@ -85,7 +86,7 @@ def measure(predictions: list, truths: list, config: dict, folder: Path) -> dict
 def save_examples(paths: list, predictions: list, config: dict, folder: Path) -> None:
     """Draw the boxes on a few pictures spread over the whole test set."""
     count: int = min(config["eval"]["examples"], len(paths))
-    settings: dict = {**config["eval"], "input_size": config["preprocess"]["input_size"]}
+    settings: dict = {**config["eval"], "input_size": config["data"]["preprocess"]["input_size"]}
     index: int = 0
     chosen: int = 0
 

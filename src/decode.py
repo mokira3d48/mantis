@@ -43,7 +43,7 @@ def decode_picture(model: torch.nn.Module, outputs: dict, index: int, config: di
 
     "clock" counts the time of the names with the model, not with the decoding.
     """
-    size: int = config["preprocess"]["input_size"]
+    size: int = config["data"]["preprocess"]["input_size"]
     scores, cells = find_peaks(outputs["heat"][index, 0].sigmoid(),
                                config["model"]["max_detections"])
     keep: torch.Tensor = scores >= config["eval"]["score_minimum"]
@@ -58,8 +58,13 @@ def decode_picture(model: torch.nn.Module, outputs: dict, index: int, config: di
 
 
 @torch.no_grad()
-def detect(model: torch.nn.Module, outputs: dict, config: dict, clock: Stopwatch) -> list:
-    """Decode every picture of a batch and give NumPy arrays."""
+def detect(model: torch.nn.Module, outputs: dict, config: dict,
+           clock: Stopwatch | None = None) -> list:
+    """Decode every picture of a batch and give NumPy arrays.
+
+    "clock" is only given by a caller which wants to measure the speed.
+    """
+    clock = clock or Stopwatch()
     found: list = [
         decode_picture(model, outputs, index, config, clock)
         for index in range(len(outputs["heat"]))

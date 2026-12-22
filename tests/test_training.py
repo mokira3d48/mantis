@@ -59,19 +59,48 @@ def test_a_training_can_be_continued(toy_config_file: Path) -> None:
     fit(config)
     with pytest.raises(FileExistsError):
         fit(config)
-    config["train"].update(epochs=3, resume=True)
+    config["train"]["epochs"], config["train"]["checkpoint"]["resume"] = 3, True
     assert [row["epoch"] for row in fit(config)] == [1, 2, 3]
     state = load_file(folder / "checkpoints" / "epoch_003.pt")
     assert state["epoch"] == 3 and len(state["history"]) == 3
 
 
-def test_there_must_be_a_training_to_continue(toy_config_file: Path) -> None:
-    """Asking to continue an empty folder gives a clear message."""
-    config: dict = load_config(str(toy_config_file), ("train.resume=true",))
+def test_a_new_training_starts_when_there_is_none(toy_config_file: Path) -> None:
+    """Asking to continue an empty folder gives a warning, not an error."""
+    changes: tuple = ("train.checkpoint.resume=true", "train.epochs=1")
+    config: dict = load_config(str(toy_config_file), changes)
+    messages: list = []
+    listener: int = logger.add(messages.append)
+    history: list = fit(config)
 
-    assert config["train"]["resume"] is True
-    with pytest.raises(FileNotFoundError, match="train.resume"):
-        fit(config)
+    logger.remove(listener)
+    assert [row["epoch"] for row in history] == [1]
+    assert "so a new training starts" in "".join(messages)
+
+
+@pytest.mark.parametrize("resume", ["true", "false"])
+def test_results_without_a_checkpoint_are_kept(toy_config_file: Path, resume: str) -> None:
+    """A new training starts, and the older best model is moved aside."""
+    changes: tuple = (f"train.checkpoint.resume={resume}", "train.epochs=1")
+    config: dict = load_config(str(toy_config_file), changes)
+    folder: Path = Path(config["output"]["folder"])
+    history: list = []
+
+    folder.mkdir(parents=True)
+    (folder / "best.pt").write_text("precious")
+    history = fit(config)
+    assert [row["epoch"] for row in history] == [1] and (folder / "best.pt").is_file()
+    assert [path.read_text() for path in folder.glob("previous_*/best.pt")] == ["precious"]
+
+
+def test_a_numbered_checkpoint_is_enough_to_continue(toy_config_file: Path) -> None:
+    """Without "last.pt", the newest numbered file is used."""
+    config: dict = load_config(str(toy_config_file))
+
+    fit(config)
+    (Path(config["output"]["folder"]) / "checkpoints" / "last.pt").unlink()
+    config["train"]["epochs"], config["train"]["checkpoint"]["resume"] = 3, True
+    assert [row["epoch"] for row in fit(config)] == [1, 2, 3]
 
 
 def test_the_validation_comes_from_the_test_folder(toy_config_file: Path,
@@ -141,7 +170,7 @@ def test_the_training_command_keeps_a_dated_log(toy_config_file: Path,
     config: dict = load_config(str(toy_config_file))
     record: Path = Path(config["output"]["folder"]) / "train.log"
     words: list = ["train.py", "--config", str(toy_config_file), "--set", "train.epochs=1"]
-    line: str = (r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d info \[checkpoint\]: "
+    line: str = (r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d info    \[checkpoint\]: "
                  r"The checkpoint of epoch 1 was saved successfully\.$")
 
     monkeypatch.setattr(sys, "argv", words)
@@ -160,7 +189,7 @@ def test_a_new_share_is_handled_after_a_training(toy_config_file: Path) -> None:
     # best.pt remembers a share of 0.5, so 8 pictures are left and not 12.
     config["data"]["val_from_test"] = 0.25
     assert run_test(config, best)["pictures"] == 8
-    config["train"].update(epochs=2, resume=True)
+    config["train"]["epochs"], config["train"]["checkpoint"]["resume"] = 2, True
     listener = logger.add(messages.append)
     fit(config)
     logger.remove(listener)
@@ -177,9 +206,10 @@ def test_the_model_learns_the_toy_shapes(toy_config_file: Path) -> None:
     folder: Path = Path(config["output"]["folder"])
     report: dict = {}
 
-    config["augment"].update(scale=[0.9, 1.0], stretch=[1.0, 1.0], rotation=3, shear=0,
+    config["data"]["augment"].update(scale=[0.9, 1.0], stretch=[1.0, 1.0], rotation=3, shear=0,
                              invert_probability=0.0)
-    config["train"].update(ema_decay=0.95, learning_rate=0.01)
+    config["train"]["ema"]["decay"] = 0.95
+    config["train"]["optimizer"]["learning_rate"] = 0.01
     fit(config)
     report = run_test(config, folder / "best.pt")
     assert report["map50"] > 0.7 and report["speed"]["fps"] > 0

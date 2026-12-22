@@ -45,7 +45,7 @@ Before we go further, here are the words that this page uses often.
 | **Class** | It is one possible answer, such as `7` or `A`. |
 | **Dataset** | It is a set of pictures, each with the correct answers. |
 | **Training** | It is the time when the model learns from pictures. |
-| **Validation** | It is a check during the training, on pictures that the model does not learn from. |
+| **Validation** | It is a check during the training, on pictures that the model does not learn from. Here, they come from the test folder. |
 | **Test** | It is the final check, on pictures that were never used before. |
 | **Epoch** | It is one full pass through all the training pictures. |
 | **Checkpoint** | It is a saved copy of the training, so that you can continue later. |
@@ -134,7 +134,7 @@ With the model in mind, let us see what is new.
 - `2026/12/22` 🔥 We release the first version of the code.
   - It trains the model and checks it at the end of every epoch.
   - It saves a checkpoint at every epoch, deletes the old ones and keeps the best model.
-  - It draws the curves of the training and runs a final test.
+  - It draws the curves at every epoch and the results of each new best model, and it runs a final test.
 
 The next section shows the model at work.
 
@@ -204,7 +204,7 @@ The folder of the dataset must look like this.
   |-- train/                 Pictures to learn from (4965 files).
   |   |-- images/            plate_01.jpg, plate_02.jpg, ...
   |   `-- labels/            plate_01.txt, plate_02.txt, ...
-  `-- test/                  Pictures for the final test (360 files).
+  `-- test/                  Pictures to check and test the model (360 files).
       |-- images/
       `-- labels/
 ```
@@ -234,23 +234,65 @@ data:
   classes_file: ~/Datasets/NumPR/data.yaml
   train_data: "~/Datasets/NumPR/train"
   test_data: "~/Datasets/NumPR/test"
+  val_from_test: 0.5
 ```
 
 > [!NOTE]
 > `train_data` and `test_data` each take exactly one folder. Both folders must number the classes in the same way.
 
-There is no validation folder, so the code keeps one tenth of the training pictures for validation.
+There is no validation folder, so the code takes the validation pictures from the test folder. The setting `data.val_from_test` is the share that it takes, a number between 0 and 1. The final test uses only the other pictures, so it scores pictures that played no part in the choice of the model.
 
 ```
-   train folder (4965 pictures)                      test folder (360 pictures)
-   +---------------------------------------+----+    +--------------------------+
-   |  Training: 4466 pictures              | V  |    |  Used once, at the end.  |
-   +---------------------------------------+----+    +--------------------------+
-                                             ^
-                                             Validation: 494 pictures.
+   train folder (4965 pictures)          test folder (360 pictures), val_from_test: 0.5
+   +-------------------------------+     +----------------------+----------------------+
+   |  Training: 4954 pictures      |     |  Validation: 180     |  Final test: 180     |
+   +-------------------------------+     +----------------------+----------------------+
+                                           used at each epoch     used once, at the end
 ```
 
-*Figure 7. The three roles of the pictures. The five damaged pictures of the dataset are skipped.*
+*Figure 7. The three roles of the pictures. The numbers count the pictures which pass the filter below.*
+
+Before the pictures take these roles, the program checks them. A **filter** leaves out the pictures which would teach the model something false. It runs at the start of the training, and at the start of the final test.
+
+```
+   one picture and its label file
+                |
+                v
+   Is the picture damaged, or is there no label file? ------- yes --> left out
+                | no
+                v
+   Is a label wrong? (not a number, unknown class, box
+   outside the picture or without area, two classes for
+   one character) ------------------------------------------- yes --> left out
+                | no
+                v
+   Is the label file empty, while keep_empty is false? ------ yes --> left out
+                | no
+                v
+   Is it a copy of a picture which is already kept? --------- yes --> left out
+                | no
+                v
+              kept
+```
+
+*Figure 8. The questions that the filter asks about each picture.*
+
+The answer is saved in a file named `cache.json`, one inside `train` and one inside `test`. A **cache** is a note of work which is already done. At the next start, the program reads this note instead of checking every picture again.
+
+```
+   train/cache.json
+     "pictures"                  the paths of the pictures which work
+     "left_out"                  the other pictures, each one with its reason
+     "labels_without_picture"    the label files which belong to no picture
+     "signature"                 a code which shows whether this note is up to date
+```
+
+The paths start inside the folder, such as `images/plate_01.jpg`. The program checks the pictures again when a picture or a label changes, when you change the filter setting, or when you delete the file. No picture and no label file is ever changed or deleted.
+
+With the settings of the project, 11 training pictures are left out: 5 are damaged, 5 are copies and 1 has two classes for one character. All the test pictures are kept. If you set `data.filter.keep_empty` to `false`, the 21 training pictures and the 6 test pictures with an empty label file are also left out.
+
+> [!NOTE]
+> The test photos are shared between the validation and the final test before the filter is applied. A change of the filter therefore never moves a photo from one group to the other.
 
 ### 4. Check Your Installation
 
@@ -261,7 +303,7 @@ Let us make sure that everything works. The first command runs the automatic che
 .venv/bin/python src/complexity.py
 ```
 
-The first command should end with `164 passed` after one or two minutes. It draws its own small pictures, so it does not need the dataset. The second command needs the dataset, and it should show a total of 48.13 million operations.
+The first command should end with `182 passed` after one or two minutes. It draws its own small pictures, so it does not need the dataset. The second command needs the dataset, and it should show a total of 48.13 million operations.
 
 Your project is ready, so let us use it.
 
@@ -275,7 +317,7 @@ The usual work has two commands. The training comes first, and the final test us
    validates.            best mAP so far.                final test.
 ```
 
-*Figure 8. From the training to the final test.*
+*Figure 9. From the training to the final test.*
 
 ### 🏋️ Training
 
@@ -288,39 +330,85 @@ This command starts the training.
 At the end of every epoch, the program does the following work.
 
 ```
-   learn  -->  validate  -->  keep the model   -->  save a       -->  write the  -->  draw the
-                              if it is the best     checkpoint        history         curves
-     ^                                                                                  |
-     |                                                                                  |
-     +------------------------------ next epoch ----------------------------------------+
+   learn ---> validate ---> is it the best model so far?
+     ^                           |                |
+     |                       yes |                | no
+     |                           v                |
+     |                  save best.pt and          |
+     |                  draw its results          |
+     |                           |                |
+     |                           v                v
+     |                   save a checkpoint and the history
+     |                                    |
+     |                                    v
+     +----------- next epoch <------ draw the curves
 ```
 
-*Figure 9. The work of one epoch. The settings ask for 100 epochs.*
+*Figure 10. The work of one epoch. The settings ask for 100 epochs.*
 
-All messages are written with Loguru, so each one starts with the date and the time. Before the first epoch, the program shows the table of the layers, which the Model Zoo section explains. While it works, the program shows one bar for the training and one for the validation. Each bar gives the share that is done, the time spent, the time left and the errors so far. A table follows at the end of the epoch. The example below comes from a tiny trial on drawn shapes, so your numbers will be different.
+All messages are written with Loguru. On the screen, each one starts with its level and the part of the code that writes it, such as `success [train]:`. Spaces follow the short levels, such as `info`, so that every `[` starts in the same column. The training also copies them to the file `train.log`, where each one starts with the date and the time.
+
+On a terminal, the first word has a colour, so that a problem is easy to see. The text after it keeps its usual colour, and the files receive no colour at all.
 
 ```
-Epoch 2/3 train     100%|██████████| 56/56 [00:03<00:00, loss=1.775 heat=0.558 size=0.499 off=0.495 cls=0.222]
-Epoch 2/3 valid     100%|██████████| 19/19 [00:00<00:00, loss=1.516 heat=0.448 size=0.423 off=0.495 cls=0.150]
+   level       colour             meaning
+   info        blue               Here is some news about the work.
+   success     green              The model has beaten its best score.
+   warning     yellow             Something deserves your attention.
+   error       red                Something went wrong.
+   critical    red background     The program stops.
+```
 
-Epoch 2 of 3 took 4 s. About 4 s remain. The learning rate is 5.05e-03.
+```
+   on the screen    info    [checkpoint]: The checkpoint of epoch 2 was saved successfully.
+   in train.log     2026-12-22 18:30:05 info    [checkpoint]: The checkpoint of epoch 2 was saved successfully.
+```
+
+Before the first epoch, the program shows the table of the layers, which the Model Zoo section explains. While it works, the program shows one bar for the training and one for the validation. Each bar gives the share that is done, the time spent, the time left, the speed and the errors so far. A table follows at the end of the epoch. The example below comes from a tiny trial on drawn shapes, so your numbers will be different.
+
+```
+Epoch 2/3 train     100%|██████████| 56/56 [00:07<00:00, fps=31 loss=2.093 heat=0.766 size=0.535 off=0.538 cls=0.255]
+Epoch 2/3 valid     100%|██████████| 19/19 [00:01<00:00, fps=123 loss=1.716 heat=0.521 size=0.463 off=0.600 cls=0.132]
+
+success [train]: The mAP@0.5:0.95 is the best so far, so best.pt was saved.
+info    [checkpoint]: The checkpoint of epoch 2 was saved successfully.
+info    [train]: The results of the epoch follow.
+Epoch 2 of 3 took 10 s. About 10 s remain. The learning rate is 2.02e-03.
 errors              total     heat     size   offset    class
-  training          1.775    0.558    0.499    0.495    0.222
-  validation        1.516    0.448    0.423    0.495    0.150
+  training          2.093    0.766    0.535    0.538    0.255
+  validation        1.716    0.521    0.463    0.600    0.132
 measures              now   change     best
-  mAP@0.5           0.844   +0.627    0.844   (epoch 2)
-  mAP@0.5:0.95      0.299   +0.259    0.299   (epoch 2)
-  precision         0.874   +0.590    0.874   (epoch 2)
-  recall            0.787   +0.287    0.787   (epoch 2)
-  F1                0.828   +0.466    0.828   (epoch 2)
-The mAP@0.5:0.95 is the best so far, so best.pt was saved.
+  mAP@0.5           0.868   +0.578    0.868   (epoch 2)
+  mAP@0.5:0.95      0.256   +0.175    0.256   (epoch 2)
+  precision         0.787   +0.551    0.787   (epoch 2)
+  recall            0.873   +0.636    0.873   (epoch 2)
+  F1                0.827   +0.591    0.827   (epoch 2)
+speed             prepare    model   decode      fps
+  training         9.0 ms  19.9 ms        -     34.5
+  validation       4.1 ms   5.0 ms   2.2 ms     88.2
 ```
 
-*Figure 10. What you see in the terminal. The **change** column compares with the epoch before.*
+*Figure 11. What you see in the terminal. The **change** column compares with the epoch before.*
 
 The names `heat`, `size`, `off` and `cls` are the four errors of the model: the centres, the sizes, the small corrections of position and the names. All four should become smaller as the training goes on.
 
-On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 81 seconds. The whole training therefore needs about 2 hours and 15 minutes. The results appear in the folder `runs/numpr/`.
+Now that you can read the errors, let us look at the speed. It is given in **fps**, which means "frames per second": the number of pictures that are processed in one second. It covers the whole work on a picture, in three parts.
+
+```
+   one picture:   prepare         -->  model              -->  decode
+                  read and clean       find the characters     keep the boxes and
+                                       and name them           remove the doubles
+                  <------------------- time of one picture ------------------->
+
+   fps = number of pictures / time spent in these three parts
+```
+
+- **On the bar, the speed is live.** It is the speed of the latest group of pictures, so it changes while you watch.
+- **In the table, the speed is the mean of the epoch.** The table also gives the time of one picture in each part.
+- **The training has no decoding.** Its `model` time covers the whole learning step, and its `prepare` time includes the random changes of the pictures.
+- **The three times are added one after another.** In real time, the training goes faster than its fps, because several helpers prepare pictures at the same moment.
+
+On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 90 seconds. The whole training therefore needs about 2 hours and 30 minutes. The results appear in the folder `runs/numpr/`.
 
 ```
    runs/numpr/
@@ -328,6 +416,14 @@ On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 8
    |-- config.yaml            The settings of this training.
    |-- history.csv            One line per epoch, for a spreadsheet.
    |-- history.json           The same history, for a program.
+   |-- train.log              The messages, each one with its date and time.
+   |-- renders/
+   |   |-- epoch_001/         The results of the first epoch, which is always the best so far.
+   |   |   |-- pictures.jpg   Validation pictures with their boxes.
+   |   |   |-- confusion.png  Which characters are mistaken for others.
+   |   |   |-- pr_curve.png   How precision changes when recall grows.
+   |   |   `-- class_ap.png   The quality for each character.
+   |   `-- epoch_003/         One folder for each epoch which beat the best score.
    |-- plots/
    |   |-- losses.png         The errors, which should go down.
    |   |-- scores.png         The scores, which should go up.
@@ -339,43 +435,70 @@ On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 8
        `-- last.pt            The newest one, used to continue.
 ```
 
-*Figure 11. What a training writes. The folder of checkpoints takes about 5 MB.*
+*Figure 12. What a training writes. The folder of checkpoints takes about 5 MB.*
 
-A checkpoint is saved at every epoch. To save space, the program then deletes the oldest numbered files, which is called a **rotation**. The setting `train.keep_checkpoints` says how many stay, and `null` keeps them all. The files `last.pt` and `best.pt` are never deleted.
+A checkpoint is saved at every epoch. To save space, the program then deletes the oldest numbered files, which is called a **rotation**. The setting `train.checkpoint.keep` says how many stay, and `null` keeps them all. The files `last.pt` and `best.pt` are never deleted.
 
 ```
-   keep_checkpoints: 3, at the end of epoch 7
+   train.checkpoint.keep: 3, at the end of epoch 7
 
    epoch_001.pt  ...  epoch_004.pt   |   epoch_005.pt   epoch_006.pt   epoch_007.pt
    <---------- deleted ---------->   |   <------------------ kept ------------------>
 ```
 
-*Figure 12. The rotation of the checkpoints.*
+*Figure 13. The rotation of the checkpoints.*
+
+The results are drawn only when the model beats its best score, so the newest folder of `renders/` shows the model saved in `best.pt`.
+
+```
+   epoch              1        2        3        4
+   mAP@0.5:0.95     0.20     0.20     0.30     0.10
+                     |        |        |        |
+   new best?        yes    no, equal  yes    no, lower
+                     |                 |
+   renders/      epoch_001          epoch_003   <-- the same model as best.pt
+```
+
+*Figure 14. When the results are drawn. These scores are invented to show the rule.*
+
+To watch the model learn, open the file `pictures.jpg` of these folders one after the other. It shows the same validation pictures every time. Green dashed boxes are the true ones, and red boxes are those that the model found. The line above each picture counts both. The setting `eval.epoch_pictures` chooses the number of pictures, and 0 switches all these drawings off. Each drawing adds about 2 seconds and 0.4 MB.
 
 If the training stops before the end, you can continue it. Open [configs/numpr.yaml](configs/numpr.yaml) and change one setting.
 
 ```yaml
 train:
-  resume: true   # false starts a new training, true continues the saved one.
+  checkpoint:
+    resume: true   # true continues the saved training, if there is one.
 ```
 
-Then run the same command as before. Set the value back to `false` before you start a new training. You can also continue once without editing the file, by adding `--set train.resume=true` to the command.
+Then run the same command as before. You may keep this value: when the folder holds no checkpoint, the program warns you and starts a new training. You can also continue once without editing the file, by adding `--set train.checkpoint.resume=true` to the command.
 
-A new training never writes over an older one. To start again, choose another folder. You can change any setting with `--set`, as in this short trial of two epochs.
+Here is what the program does when it starts.
+
+```
+   Is there a checkpoint in the output folder?
+
+        yes                                  no
+         |                                    |
+         |-- resume: true    it continues     it starts a new training, after it has
+         `-- resume: false   it stops         moved older results to previous_<date>/
+```
+
+So a training is never deleted. To start again while a checkpoint exists, choose another folder. You can change any setting with `--set`, as in this short trial of two epochs.
 
 ```bash
 .venv/bin/python src/train.py --config configs/numpr.yaml --set train.epochs=2 --set output.folder=runs/trial
 ```
 
 > [!IMPORTANT]
-> When you continue a training that used `--set`, type the same `--set` options again, and make sure that `train.resume` is `true`.
+> When you continue a training that used `--set`, type the same `--set` options again, and make sure that `train.checkpoint.resume` is `true`.
 
 > [!TIP]
 > The folder `runs/` holds trained files and it is not listed in `.gitignore`. Add the line `runs/` to that file before you save your work with git.
 
 ### 🧪 Final Test
 
-When the training is finished, this command tests the best model.
+When the training is finished, this command tests the best model on the test pictures that the validation did not use. The file `best.pt` remembers the share, so a later change of the settings cannot mix the two groups.
 
 ```bash
 .venv/bin/python src/evaluate.py --config configs/numpr.yaml
@@ -385,7 +508,8 @@ The results are written in `runs/numpr/test/`.
 
 | File | What it shows |
 |---|---|
-| `report.json` | All the numbers, and the cost of the model. |
+| `report.json` | All the numbers, the speed and the cost of the model. |
+| `test.log` | The messages of the test, each one with its date and time. |
 | `pr_curve.png` | How precision changes when recall grows. |
 | `class_ap.png` | The quality for each character. |
 | `confusion.png` | Which characters are mistaken for others. |
@@ -398,19 +522,45 @@ To test another saved model, add `--weights` and the path of its file.
 
 ### ⚙️ Settings
 
-All the settings are in [configs/numpr.yaml](configs/numpr.yaml). These are the ones that you will change most often.
+All the settings are in [configs/numpr.yaml](configs/numpr.yaml). Each part of the program has its own section, and the parts of the training are inside `train`.
+
+```
+   data                          the folders of the pictures
+     |-- preprocess              how each picture is cleaned
+     |-- augment                 how the training pictures are changed
+     `-- filter                  which pictures are left out
+   model                         the network
+   train                         the epochs, the seed and the processor
+     |-- loader                  the batches and the helpers
+     |-- optimizer               how the model is corrected
+     |-- scheduler               how the learning rate changes
+     |-- ema                     the smooth copy of the model
+     |-- loss                    how the errors are counted
+     `-- checkpoint              saving, continuing and the best model
+   eval, output                  the measures and the folder of the results
+```
+
+To change one of these values from the command line, join the names with dots, as in `--set train.optimizer.learning_rate=0.002`.
+
+Now that you know where to look, here are the settings that you will change most often.
 
 | Setting | Value | What it does |
 |---|---|---|
+| `data.val_from_test` | 0.5 | It is the share of the test pictures used for validation. |
+| `data.filter.keep_empty` | `true` | When it is `false`, pictures with an empty label file are left out. |
 | `train.epochs` | 100 | It sets the number of epochs. |
-| `train.resume` | `false` | When it is `true`, the training saved in the output folder is continued. |
-| `train.batch_size` | 32 | It sets how many pictures are learned at the same time. |
-| `train.learning_rate` | 0.004 | It sets the size of the learning steps. |
+| `train.loader.batch_size` | 32 | It sets how many pictures are learned at the same time. |
+| `train.optimizer.learning_rate` | 0.001 | It sets the size of the learning steps. |
+| `train.optimizer.weight_decay` | 0.0005 | It gently keeps the numbers of the model small. |
+| `train.scheduler.warmup_epochs` | 3 | The learning rate rises during these first epochs. |
+| `train.ema.decay` | 0.998 | It sets how smooth the saved copy of the model is. |
+| `train.checkpoint.resume` | `false` | When it is `true`, the saved training is continued. Without a checkpoint, a new one starts. |
+| `train.checkpoint.keep` | 3 | It sets how many numbered checkpoints are kept. |
+| `train.checkpoint.best_metric` | `map50_95` | It chooses the score that names the best model. |
 | `train.threads` | 4 | It sets how many parts of the processor are used. |
-| `train.best_metric` | `map50_95` | It chooses the score that names the best model. |
-| `preprocess.threshold` | `true` | It keeps only ink and paper. |
+| `data.preprocess.threshold` | `true` | It keeps only ink and paper. |
 | `eval.score_threshold` | 0.3 | Boxes with a lower score are not counted or drawn. |
-| `train.keep_checkpoints` | 3 | It sets how many numbered checkpoints are kept. |
+| `eval.epoch_pictures` | 12 | It sets how many validation pictures are drawn for a new best model. |
 | `output.folder` | `runs/numpr` | It says where the results are written. |
 
 ### 📝 Python API
@@ -445,10 +595,10 @@ model = fuse_model(model)  # This step makes the model faster.
 
 ```python
 picture = "my_picture.jpg"
-size = config["preprocess"]["input_size"]
+size = config["data"]["preprocess"]["input_size"]
 
 # The picture is cleaned in the same way as during the training.
-ink = prepare_picture(read_grey(picture, size), config["preprocess"])
+ink = prepare_picture(read_grey(picture, size), config["data"]["preprocess"])
 ink = torch.from_numpy(ink)[None, None]
 with torch.no_grad():
     outputs = model(ink)
@@ -485,7 +635,9 @@ Now that you can use the model, here is where each part of the code lives.
   |   |-- architecture.py    It shows every layer of the network.
   |   |
   |   |-- config.py          It reads the settings.
-  |   |-- dataset.py         It reads the pictures and the labels.
+  |   |-- dataset.py         It serves the pictures and the labels.
+  |   |-- filtering.py       It leaves out bad pictures and writes the caches.
+  |   |-- labels.py          It reads the label files and checks them.
   |   |-- augment.py         It turns, stretches and dirties the training pictures.
   |   |-- preprocess.py      It cleans each picture.
   |   |-- model.py           It describes the network.
@@ -496,15 +648,16 @@ Now that you can use the model, here is where each part of the code lives.
   |   |-- checkpoint.py      It saves and reloads the training.
   |   |-- history.py         It writes the history files.
   |   |-- progress.py        It shows the progress bars and the tables.
-  |   |-- console.py         It sends warnings and errors to Loguru.
-  |   `-- plots.py           It draws the curves and the examples.
+  |   |-- speed.py           It counts the pictures processed each second.
+  |   |-- console.py         It sets the pattern of the messages and of the log files.
+  |   `-- plots.py           It draws the curves, the results and the examples.
   |-- tests/                 The automatic checks.
   |-- docs/                  The request, the specification and the sources.
   |-- AGENTS.md              The rules for writing text.
   `-- commands.md            The rules for writing code.
 ```
 
-*Figure 13. The main files and their jobs.*
+*Figure 15. The main files and their jobs.*
 
 > [!NOTE]
 > The request of the project is in [docs/context.md](docs/context.md), and [docs/specs.md](docs/specs.md) was written before the code. The code differs from that plan in four ways. It has a fourth stage for large characters, it knows 36 classes instead of 62, it reads each point from four neighbouring cells, and it removes boxes that cover each other.
@@ -523,7 +676,7 @@ First, let us understand the scores with a small example. Imagine a picture with
                "Did it miss anything?"
 ```
 
-*Figure 14. Precision and recall look at two different kinds of mistake.*
+*Figure 16. Precision and recall look at two different kinds of mistake.*
 
 - The **F1** score joins precision and recall into one number.
 - The **mAP** is the average quality over all the classes, for all possible score limits.
@@ -531,7 +684,7 @@ First, let us understand the scores with a small example. Imagine a picture with
 
 All these scores go from 0 to 1, and higher is better.
 
-**Table 1: Validation after 47 of 100 epochs**, on 494 pictures that the model did not learn from.
+**Table 1: Validation after 47 of 100 epochs**, on 494 pictures that the model did not learn from. These scores were measured before a change: the validation then used pictures of the training folder, so you cannot compare new scores with them.
 
 | Model | Precision↑ | Recall↑ | F1↑ | mAP@0.5↑ | mAP@0.5:0.95↑ |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -541,7 +694,7 @@ All these scores go from 0 to 1, and higher is better.
 
 <img src="docs/assets/validation_scores.png" width="900" alt="Two graphs in which the validation scores rise quickly and then more slowly until epoch 47."/>
 
-*Figure 15. The scores were still rising slowly when this training stopped.*
+*Figure 17. The scores were still rising slowly when this training stopped.*
 
 </div>
 
@@ -563,6 +716,8 @@ Quality is one side of the story, and speed is the other.
 
 This is about 95 pictures per second. The total was measured as a whole, so it differs a little from the sum of the three steps. The time to start Python and to load the model is not counted. Four threads gave the same total as one, and a very large photo takes longer to read.
 
+Do not compare this figure with the fps of the training and of the validation. Those are measured on your computer while it works, with groups of 32 pictures and several threads, so they are not the speed for one picture on the final machine.
+
 Fast as it is, the model has limits that you should know.
 
 ## ⚠️ Known Limits
@@ -570,6 +725,7 @@ Fast as it is, the model has limits that you should know.
 - **Handwriting is not tested.** The model learned only from number plates.
 - **There are no small letters.** The dataset has only digits and capital letters.
 - **Two letters are not measured.** The test pictures have no box for `I` or `Q`.
+- **The validation and the final test are small.** Each has 180 pictures, so their scores move more easily.
 - **The test score may be a little too good.** Some test pictures were looked at when the changes to the training pictures were chosen.
 - **A phone photo may be read on its side**, because the code ignores the rotation note stored in the file.
 - **The model does not join characters into words.** Your program must put them in reading order.

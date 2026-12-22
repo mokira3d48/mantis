@@ -1,105 +1,26 @@
 """Read the pictures and the labels, and build the batches.
 
-    train/images, train/labels --> healthy pictures -----> training (all of them)
+    train/images, train/labels --> filter ---------> training (all which is kept)
 
-    test/images, test/labels   --> healthy pictures --+--> validation (a share)
-                                                      +--> final test (the others)
+    test/images, test/labels   --> split, filter --+--> validation (a share)
+                                                   +--> final test (the others)
 
-A label file has one line per character, in the YOLO form:
-"class centre_x centre_y width height", with values between 0 and 1.
+The filter is written in "filtering.py" and the label files are read by "labels.py".
 """
 
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import torch
-from loguru import logger
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
 from augment import (change_light, clip_boxes, lose_details, random_matrix,
                      transform_boxes, warp_image)
+from filtering import filter_folder
+from labels import label_path, read_label
 from preprocess import extract_ink, prepare_picture, read_grey
-from progress import progress_bar
-
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp")
-
-
-def label_path(image_path: Path) -> Path:
-    """Give the label file that belongs to a picture."""
-    return image_path.parent.parent / "labels" / f"{image_path.stem}.txt"
-
-
-def parse_line(line: str) -> list:
-    """Read one label line as [class, left, top, right, bottom].
-
-    A few lines of NumPR describe a polygon (a list of corners). In that case
-    we take the smallest upright box which holds all the corners.
-    """
-    parts: list = line.split()
-    values: list = [float(value) for value in parts[1:]]
-    half_width: float = 0.0
-    half_height: float = 0.0
-
-    if len(values) == 4:
-        half_width, half_height = values[2] / 2, values[3] / 2
-        values = [values[0] - half_width, values[1] - half_height,
-                  values[0] + half_width, values[1] + half_height]
-    else:
-        values = [min(values[0::2]), min(values[1::2]), max(values[0::2]), max(values[1::2])]
-    return [float(parts[0]), *values]
-
-
-def read_label(path: Path) -> np.ndarray:
-    """Read a label file as an array with one row per character."""
-    rows: list = [parse_line(line) for line in path.read_text().splitlines() if line.strip()]
-
-    return np.array(rows, dtype=np.float32).reshape(-1, 5)
-
-
-def is_healthy(path: Path) -> bool:
-    """Tell whether a picture has a label and can be fully decoded."""
-    if not label_path(path).is_file():
-        return False
-    try:
-        with Image.open(path) as image:
-            image.draft("L", (256, 256))
-            image.load()
-    except OSError:
-        return False
-    return True
-
-
-def list_samples(folder: Path) -> list:
-    """List the healthy pictures of a folder that contains "images" and "labels"."""
-    paths: list = sorted(
-        path for path in (folder / "images").glob("*") if path.suffix.lower() in IMAGE_SUFFIXES
-    )
-    checks: list = []
-    healthy: list = []
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        checks = list(progress_bar(pool.map(is_healthy, paths), "Reading pictures", len(paths)))
-    healthy = [path for path, good in zip(paths, checks) if good]
-    if len(healthy) < len(paths):
-        logger.warning(
-            f"We skip {len(paths) - len(healthy)} pictures of {folder}, "
-            "which are damaged or have no label."
-        )
-    if not healthy:
-        raise FileNotFoundError(f"There is no readable picture in {folder}.")
-    return healthy
-
-
-def read_dataset(folder: str) -> list:
-    """List the healthy pictures of a folder named in the settings.
-
-    The path may start with "~", which means the home folder.
-    """
-    logger.info(f"We read the dataset in {folder}.")
-    return list_samples(Path(folder).expanduser())
 
 
 def source_name(path: Path) -> str:
@@ -132,14 +53,18 @@ def split_test_set(data: dict) -> tuple:
                       +--> final test: all the other pictures, kept until the end
 
     The result is (final test pictures, validation pictures). The training and
-    the final test both call this function, so the two lists never overlap.
+    the final test both call this function, so the two lists never overlap. The
+    photos are shared first and filtered afterwards, so the filter moves none.
     """
-    final, validation = split_by_source(read_dataset(data["test_data"]), data["val_from_test"],
-                                        data["split_seed"])
+    readable, kept = filter_folder(data["test_data"], data)
+    good: set = set(kept)
+    final, validation = split_by_source(readable, data["val_from_test"], data["split_seed"])
+    final = [path for path in final if path in good]
+    validation = [path for path in validation if path in good]
 
-    if not final:
+    if not final or not validation:
         raise ValueError(f"data.val_from_test = {data['val_from_test']} leaves no picture "
-                         "for the final test. Use a smaller value.")
+                         "for the final test or for the validation. Choose another value.")
     return final, validation
 
 
@@ -153,8 +78,8 @@ class CharDataset(Dataset):
         """
         self.paths = list(paths)
         self.training = training
-        self.settings = config["preprocess"]
-        self.augment = {**config["augment"], "size": config["preprocess"]["input_size"]}
+        self.settings = config["data"]["preprocess"]
+        self.augment = {**config["data"]["augment"], "size": self.settings["input_size"]}
         self.labels = [read_label(label_path(path)) for path in self.paths]
 
     def __len__(self) -> int:
@@ -218,8 +143,8 @@ def build_loader(paths: list, config: dict, training: bool) -> DataLoader:
     The training loader mixes the pictures and drops the last small batch.
     """
     dataset: CharDataset = CharDataset(paths, config, training)
-    batch_size: int = config["train"]["batch_size"]
-    workers: int = config["train"]["workers"]
+    batch_size: int = config["train"]["loader"]["batch_size"]
+    workers: int = config["train"]["loader"]["workers"]
 
     return DataLoader(
         dataset, batch_size=batch_size, shuffle=training, num_workers=workers,

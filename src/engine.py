@@ -55,7 +55,7 @@ def rate_factor(step: int, warmup: int, total: int) -> float:
 def make_scheduler(optimizer: torch.optim.Optimizer, settings: dict,
                    steps: int) -> torch.optim.lr_scheduler.LambdaLR:
     """Create the schedule, where "steps" is the number of batches per epoch."""
-    warmup: int = settings["warmup_epochs"] * steps
+    warmup: int = settings["scheduler"]["warmup_epochs"] * steps
     total: int = settings["epochs"] * steps
 
     return torch.optim.lr_scheduler.LambdaLR(
@@ -101,7 +101,7 @@ def train_step(run: dict, batch: dict, config: dict) -> dict:
     run["optimizer"].step()
     run["scheduler"].step()
     run["updates"] += 1
-    update_ema(run["ema"], model, run["updates"], config["train"]["ema_decay"])
+    update_ema(run["ema"], model, run["updates"], config["train"]["ema"]["decay"])
     return {"loss": loss.item(), **{name: value.item() for name, value in parts.items()}}
 
 

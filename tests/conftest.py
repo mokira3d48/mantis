@@ -75,11 +75,13 @@ def shrink_settings(config: dict, root: Path, output: Path) -> dict:
     config["data"].update(classes_file=str(root / "data.yaml"), val_from_test=0.5,
                           train_data=str(root / "train"),
                           test_data=str(root / "test"))
-    config["preprocess"].update(input_size=128, window=31)
+    config["data"]["preprocess"].update(input_size=128, window=31)
     config["model"].update(channels=[8, 16, 16, 32, 32], blocks=[1, 2, 2, 1],
                            neck_channels=16, hidden=32, max_detections=16)
-    config["train"].update(epochs=2, batch_size=6, workers=0, warmup_epochs=1, resume=False,
-                           keep_checkpoints=3)
+    config["train"].update(epochs=2)
+    config["train"]["loader"].update(batch_size=6, workers=0)
+    config["train"]["scheduler"].update(warmup_epochs=1)
+    config["train"]["checkpoint"].update(resume=False, keep=3)
     config["eval"].update(examples=2, epoch_pictures=2)
     config["output"]["folder"] = str(output)
     return config
