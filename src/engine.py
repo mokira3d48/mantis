@@ -18,6 +18,7 @@ from decode import detect
 from losses import compute_loss
 from metrics import evaluate
 from progress import progress_bar, show_losses
+from speed import Stopwatch
 
 
 def make_optimizer(model: torch.nn.Module, settings: dict) -> torch.optim.Optimizer:
@@ -112,16 +113,21 @@ def average(records: list) -> dict:
 
 
 def train_one_epoch(run: dict, loader: DataLoader, config: dict) -> dict:
-    """Show all the training pictures once and give the mean losses."""
+    """Show all the training pictures once; give the mean losses and the speed.
+
+    The speed of the model covers the whole learning step.
+    """
     bar: tqdm = progress_bar(loader, f"Epoch {run['epoch']}/{config['train']['epochs']} train")
+    clock: Stopwatch = Stopwatch()
     records: list = []
     batch: dict = {}
 
     run["model"].train()
     for batch in bar:
-        records.append(train_step(run, batch, config))
-        show_losses(bar, average(records))
-    return average(records)
+        records.append(clock.measure("model", train_step, run, batch, config))
+        clock.add_batch(batch)
+        show_losses(bar, average(records), clock.live_fps())
+    return {**average(records), **clock.speed()}
 
 
 def truths_of(batch: dict) -> list:
@@ -132,39 +138,51 @@ def truths_of(batch: dict) -> list:
     ]
 
 
-def collect_batch(model: torch.nn.Module, batch: dict, config: dict) -> tuple:
-    """Give the losses, the predictions and the truths of one batch."""
-    outputs: dict = model(batch["images"])
+def collect_batch(model: torch.nn.Module, batch: dict, config: dict,
+                  clock: Stopwatch) -> tuple:
+    """Give the losses, the predictions and the truths of one batch.
+
+    The computation of the losses is not timed, because the final machine does
+    not need it.
+    """
+    outputs: dict = clock.measure("model", model, batch["images"])
     loss, parts = compute_loss(model, outputs, batch, config)
     values: dict = {"loss": loss.item(), **{key: value.item() for key, value in parts.items()}}
 
-    return values, detect(model, outputs, config), truths_of(batch)
+    found: list = clock.measure("decode", detect, model, outputs, config, clock)
+
+    clock.add_batch(batch)
+    return values, found, truths_of(batch)
 
 
 @torch.no_grad()
 def collect(model: torch.nn.Module, loader: DataLoader, config: dict, label: str) -> tuple:
     """Run the model on all the pictures of a loader.
 
-    The result holds the mean losses, the predictions and the truths. The
-    "label" is the text shown in front of the progress bar.
+    The result holds the mean losses and the speed, the predictions and the
+    truths. The "label" is the text shown in front of the progress bar.
     """
     bar: tqdm = progress_bar(loader, label)
+    clock: Stopwatch = Stopwatch()
     records: list = []
     batch: dict = {}
 
     model.eval()
     for batch in bar:
-        records.append(collect_batch(model, batch, config))
-        show_losses(bar, average([losses for losses, _, _ in records]))
-    return (average([losses for losses, _, _ in records]),
+        records.append(collect_batch(model, batch, config, clock))
+        show_losses(bar, average([losses for losses, _, _ in records]), clock.live_fps())
+    return ({**average([losses for losses, _, _ in records]), **clock.speed()},
             [picture for _, found, _ in records for picture in found],
             [picture for _, _, truth in records for picture in truth])
 
 
 def validate(model: torch.nn.Module, loader: DataLoader, config: dict, label: str) -> tuple:
-    """Give the mean validation losses and all the measures."""
+    """Give the mean validation losses and speed, the measures and what was found.
+
+    The third result holds the predictions and the truths, which are drawn later.
+    """
     losses, predictions, truths = collect(model, loader, config, label)
     classes: int = len(config["data"]["class_names"])
     threshold: float = config["eval"]["score_threshold"]
 
-    return losses, evaluate(predictions, truths, classes, threshold)
+    return losses, evaluate(predictions, truths, classes, threshold), (predictions, truths)

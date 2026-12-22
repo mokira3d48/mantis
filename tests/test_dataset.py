@@ -3,10 +3,11 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from config import load_config
 from dataset import (build_loader, list_samples, parse_line, read_label,
-                     split_by_source)
+                     split_by_source, split_test_set)
 
 
 def test_a_box_line_is_read() -> None:
@@ -46,13 +47,21 @@ def test_damaged_pictures_are_skipped(tmp_path: Path) -> None:
 
 
 def test_copies_of_a_photo_stay_together() -> None:
-    """No photo is shared between the training and the validation."""
+    """No photo is shared between the two groups."""
     paths: list = [Path(f"photo{index // 3}.rf.{index}.jpg") for index in range(30)]
     training, validation = split_by_source(paths, 0.3, 1)
     seen: set = {path.stem.split(".rf.")[0] for path in training}
 
     assert len(validation) == 9 and len(training) == 21
     assert not seen & {path.stem.split(".rf.")[0] for path in validation}
+
+
+def test_a_share_which_leaves_no_final_test_is_refused(toy_root: Path) -> None:
+    """With almost the whole test folder for validation, the program stops."""
+    data: dict = {"test_data": str(toy_root / "test"), "val_from_test": 0.99, "split_seed": 1}
+
+    with pytest.raises(ValueError, match="final test"):
+        split_test_set(data)
 
 
 def test_batches_have_the_right_shape(toy_config_file: Path, toy_root: Path) -> None:

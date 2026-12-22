@@ -1,15 +1,15 @@
 """Read the pictures and the labels, and build the batches.
 
-    train/images/*.jpg --+                      +--> training pictures (90 %)
-                         +--> healthy pairs ----+
-    train/labels/*.txt --+                      +--> validation pictures (10 %)
+    train/images, train/labels --> healthy pictures -----> training (all of them)
 
-    test/images, test/labels  -------------------> final test only
+    test/images, test/labels   --> healthy pictures --+--> validation (a share)
+                                                      +--> final test (the others)
 
 A label file has one line per character, in the YOLO form:
 "class centre_x centre_y width height", with values between 0 and 1.
 """
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -111,10 +111,10 @@ def source_name(path: Path) -> str:
 
 
 def split_by_source(paths: list, fraction: float, seed: int) -> tuple:
-    """Separate the training and the validation pictures.
+    """Separate the pictures into two groups: the others, and a chosen share.
 
-    All the copies of one photo go to the same side, so that the validation
-    never contains a photo that the model has already studied.
+    All the copies of one photo go to the same group, so that a photo which
+    chooses the model is never used again to test it.
     """
     sources: list = sorted({source_name(path) for path in paths})
     order: np.ndarray = np.random.default_rng(seed).permutation(len(sources))
@@ -123,6 +123,24 @@ def split_by_source(paths: list, fraction: float, seed: int) -> tuple:
 
     return ([path for path in paths if source_name(path) not in chosen],
             [path for path in paths if source_name(path) in chosen])
+
+
+def split_test_set(data: dict) -> tuple:
+    """Share the test folder between the final test and the validation.
+
+        test folder --+--> validation: the share "val_from_test", used in training
+                      +--> final test: all the other pictures, kept until the end
+
+    The result is (final test pictures, validation pictures). The training and
+    the final test both call this function, so the two lists never overlap.
+    """
+    final, validation = split_by_source(read_dataset(data["test_data"]), data["val_from_test"],
+                                        data["split_seed"])
+
+    if not final:
+        raise ValueError(f"data.val_from_test = {data['val_from_test']} leaves no picture "
+                         "for the final test. Use a smaller value.")
+    return final, validation
 
 
 class CharDataset(Dataset):
@@ -144,7 +162,11 @@ class CharDataset(Dataset):
         return len(self.paths)
 
     def __getitem__(self, index: int) -> dict:
-        """Give one picture, its boxes in pixels of the square and its classes."""
+        """Give one picture, its boxes in pixels of the square and its classes.
+
+        "seconds" is the time used to read and clean this picture.
+        """
+        start: float = time.perf_counter()
         image: Image.Image = read_grey(self.paths[index], self.settings["input_size"])
         label: np.ndarray = self.labels[index]
         boxes: np.ndarray = label[:, 1:] * np.array(image.size * 2, dtype=np.float32)
@@ -156,7 +178,8 @@ class CharDataset(Dataset):
         else:
             ink = prepare_picture(image, self.settings)
         return {"image": torch.from_numpy(ink)[None], "boxes": torch.from_numpy(boxes),
-                "labels": torch.from_numpy(classes), "path": str(self.paths[index])}
+                "labels": torch.from_numpy(classes), "path": str(self.paths[index]),
+                "seconds": time.perf_counter() - start}
 
     def changed_sample(self, image: Image.Image, boxes: np.ndarray, classes: np.ndarray) -> tuple:
         """Make a new random version of a picture and of its boxes."""
@@ -185,6 +208,7 @@ def collate(samples: list) -> dict:
         "boxes": [sample["boxes"] for sample in samples],
         "labels": [sample["labels"] for sample in samples],
         "paths": [sample["path"] for sample in samples],
+        "seconds": sum(sample["seconds"] for sample in samples),
     }
 
 

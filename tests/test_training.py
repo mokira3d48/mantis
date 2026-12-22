@@ -4,17 +4,21 @@
 """
 
 import json
+import re
+import sys
 from pathlib import Path
 
 import pytest
 import torch
 from loguru import logger
 
+import train
 from checkpoint import load_file
 from config import load_config
+from dataset import split_test_set
 from evaluate import run_test
 from history import read_history
-from train import fit
+from train import fit, prepare_data
 
 
 def test_every_file_of_a_training_is_written(toy_config_file: Path,
@@ -31,13 +35,19 @@ def test_every_file_of_a_training_is_written(toy_config_file: Path,
         "checkpoints/epoch_001.pt", "checkpoints/epoch_002.pt", "plots/losses.png",
         "plots/scores.png", "plots/learning_rate.png",
     ]
+    # The first epoch is always the best so far, so it is always drawn.
+    renders: list = [f"renders/epoch_001/{name}" for name in
+                     ("pictures.jpg", "pr_curve.png", "class_ap.png", "confusion.png")]
 
     logger.remove(listener)
     assert len(history) == 2 and history == read_history(folder)
     assert "(classifier)" in "".join(messages)
     assert all(label in shown for label in
-               ("Reading pictures", "Epoch 1/2 train", "Epoch 2/2 valid"))
-    assert all((folder / name).is_file() for name in expected)
+               ("Reading pictures", "Epoch 1/2 train", "Epoch 2/2 valid", "fps="))
+    assert history[0]["train_fps"] > 0 and history[0]["train_decode_ms"] == 0
+    assert min(history[0][f"val_{name}"] for name in
+               ("fps", "prepare_ms", "model_ms", "decode_ms")) > 0
+    assert all((folder / name).is_file() for name in expected + renders)
 
 
 def test_a_training_can_be_continued(toy_config_file: Path) -> None:
@@ -64,6 +74,100 @@ def test_there_must_be_a_training_to_continue(toy_config_file: Path) -> None:
         fit(config)
 
 
+def test_the_validation_comes_from_the_test_folder(toy_config_file: Path,
+                                                   toy_root: Path) -> None:
+    """Every training picture is learned, and the test folder is shared in two."""
+    config: dict = load_config(str(toy_config_file))
+    training, validation = prepare_data(config)
+    final, chosen = split_test_set(config["data"])
+
+    assert len(training.dataset) == 24 and len(validation.dataset) == len(final) == 8
+    assert all(path.parent.parent == toy_root / "train" for path in training.dataset.paths)
+    assert all(path.parent.parent == toy_root / "test" for path in chosen)
+    assert validation.dataset.paths == chosen
+    assert not set(final) & set(chosen)
+
+
+def test_the_renders_show_the_validation_pictures(toy_config_file: Path, toy_root: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pictures which are drawn are those taken from the test folder."""
+    config: dict = load_config(str(toy_config_file), ("train.epochs=1",))
+    drawn: list = []
+
+    monkeypatch.setattr(train, "render_epoch", lambda paths, *others: drawn.extend(paths))
+    fit(config)
+    assert drawn == split_test_set(config["data"])[1]
+    assert all(path.parent.parent == toy_root / "test" for path in drawn)
+
+
+class ChosenScores:
+    """Replace "validate", and give to each epoch a score chosen by a test."""
+
+    def __init__(self, scores: list) -> None:
+        """Remember the scores, and the real validation."""
+        self.scores: list = list(scores)
+        self.real = train.validate
+
+    def __call__(self, *arguments) -> tuple:
+        """Run the real validation, then give it the next score of the list."""
+        results: tuple = self.real(*arguments)
+
+        results[1]["map50_95"] = self.scores.pop(0)
+        return results
+
+
+def test_the_renders_are_drawn_only_after_a_gain(toy_config_file: Path,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """An epoch which does not beat the best score draws nothing."""
+    config: dict = load_config(str(toy_config_file), ("train.epochs=4",))
+    best: Path = Path(config["output"]["folder"]) / "best.pt"
+    drawn: list = []
+    successes: list = []
+    listener: int = logger.add(successes.append, format="{message}",
+                               filter=lambda record: record["level"].name == "SUCCESS")
+
+    # Epoch 2 only equals the best score, and epoch 4 is worse.
+    monkeypatch.setattr(train, "validate", ChosenScores([0.2, 0.2, 0.3, 0.1]))
+    monkeypatch.setattr(train, "render_epoch", lambda *values: drawn.append(values[-1]))
+    fit(config)
+    logger.remove(listener)
+    assert drawn == [1, 3] and len(successes) == 2
+    assert load_file(best)["epoch"] == 3
+
+
+def test_the_training_command_keeps_a_dated_log(toy_config_file: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """"train.log" holds the messages, each one with its date and time."""
+    config: dict = load_config(str(toy_config_file))
+    record: Path = Path(config["output"]["folder"]) / "train.log"
+    words: list = ["train.py", "--config", str(toy_config_file), "--set", "train.epochs=1"]
+    line: str = (r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d info \[checkpoint\]: "
+                 r"The checkpoint of epoch 1 was saved successfully\.$")
+
+    monkeypatch.setattr(sys, "argv", words)
+    train.main()
+    assert re.search(line, record.read_text(encoding="utf-8"), re.MULTILINE)
+
+
+def test_a_new_share_is_handled_after_a_training(toy_config_file: Path) -> None:
+    """The old best score is forgotten, and the final test follows best.pt."""
+    config: dict = load_config(str(toy_config_file), ("train.epochs=1",))
+    best: Path = Path(config["output"]["folder"]) / "best.pt"
+    messages: list = []
+    listener: int = 0
+
+    fit(config)
+    # best.pt remembers a share of 0.5, so 8 pictures are left and not 12.
+    config["data"]["val_from_test"] = 0.25
+    assert run_test(config, best)["pictures"] == 8
+    config["train"].update(epochs=2, resume=True)
+    listener = logger.add(messages.append)
+    fit(config)
+    logger.remove(listener)
+    assert "best score is forgotten" in "".join(messages)
+    assert load_file(best)["epoch"] == 2
+
+
 def test_the_model_learns_the_toy_shapes(toy_config_file: Path) -> None:
     """After a short training, the best model reads the toy pictures.
 
@@ -78,7 +182,7 @@ def test_the_model_learns_the_toy_shapes(toy_config_file: Path) -> None:
     config["train"].update(ema_decay=0.95, learning_rate=0.01)
     fit(config)
     report = run_test(config, folder / "best.pt")
-    assert report["map50"] > 0.7
+    assert report["map50"] > 0.7 and report["speed"]["fps"] > 0
     assert json.loads((folder / "test" / "report.json").read_text()) == report
     assert (folder / "test" / "confusion.png").is_file()
     assert (folder / "test" / "examples" / "001.png").is_file()

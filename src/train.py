@@ -7,7 +7,9 @@ A training which has stopped is continued when "train.resume" is true in the
 settings file.
 
     for each epoch:
-        learn --> validate --> history --> checkpoint --> best model? --> curves
+        learn --> validate --> history --> best model? --> checkpoint --> curves
+                                                |
+                                          yes:  +--> save best.pt and draw the renders
 """
 
 import argparse
@@ -21,13 +23,13 @@ from loguru import logger
 from architecture import describe_model
 from checkpoint import restore, save_best, save_checkpoint
 from config import load_config
-from console import use_loguru
-from dataset import build_loader, read_dataset, split_by_source
+from console import log_to_file, use_loguru
+from dataset import build_loader, read_dataset, split_test_set
 from engine import (make_ema, make_optimizer, make_scheduler, train_one_epoch,
                     validate)
 from history import write_history
 from model import build_model
-from plots import plot_history
+from plots import plot_history, render_epoch
 from progress import MEASURES, epoch_report
 
 
@@ -42,12 +44,16 @@ def parse_arguments(words: list | None = None) -> argparse.Namespace:
 
 
 def prepare_data(config: dict) -> tuple:
-    """Build the training loader and the validation loader."""
-    data: dict = config["data"]
-    paths: list = read_dataset(data["train_data"])
-    training, validation = split_by_source(paths, data["val_fraction"], data["split_seed"])
+    """Build the training loader and the validation loader.
 
-    logger.info(f"We train on {len(training)} pictures and validate on {len(validation)}.")
+    All the pictures of the training folder are learned. The validation uses a
+    share of the test folder, which the final test then leaves aside.
+    """
+    training: list = read_dataset(config["data"]["train_data"])
+    _, validation = split_test_set(config["data"])
+
+    logger.info(f"We train on {len(training)} pictures of the training folder and validate "
+                f"on {len(validation)} pictures of the test folder.")
     return build_loader(training, config, True), build_loader(validation, config, False)
 
 
@@ -79,7 +85,7 @@ def start_folder(run: dict, config: dict) -> Path:
             "to start a new one."
         )
     if resume:
-        restore(run, last)
+        restore(run, last, config)
     elif last.exists():
         raise FileExistsError(
             f"The folder {folder} already holds a training. Set train.resume to true to "
@@ -104,30 +110,49 @@ def make_row(run: dict, losses: tuple, summary: dict, seconds: float) -> dict:
 
 
 def run_epoch(run: dict, loaders: tuple, config: dict) -> tuple:
-    """Train for one epoch, then validate the smooth model."""
+    """Train for one epoch, then validate the smooth model.
+
+    The result holds the line of the history, the measures, and the pictures
+    with their boxes, which are needed to draw this validation.
+    """
     start: float = time.time()
     training: dict = train_one_epoch(run, loaders[0], config)
     label: str = f"Epoch {run['epoch']}/{config['train']['epochs']} valid"
-    validation, summary = validate(run["ema"], loaders[1], config, label)
-    return make_row(run, (training, validation), summary, time.time() - start), summary
+    validation, summary, found = validate(run["ema"], loaders[1], config, label)
+    row: dict = make_row(run, (training, validation), summary, time.time() - start)
+    return row, summary, (loaders[1].dataset.paths, found)
 
 
-def finish_epoch(run: dict, row: dict, summary: dict, config: dict, folder: Path) -> None:
-    """Record the epoch and show it: history, best model, checkpoint and curves."""
+def keep_if_best(run: dict, summary: dict, drawn: tuple, config: dict, folder: Path) -> None:
+    """Save "best.pt" and draw the validation when the model beats its best score.
+
+    The validation is drawn only then, so the newest folder of "renders" always
+    shows the model which is saved in "best.pt".
+    """
     metric: str = config["train"]["best_metric"]
-    note: str = "The best model did not change."
+
+    if not summary[metric] > run["best"]:
+        logger.info("The best model did not change.")
+        return
+    run["best"] = summary[metric]
+    save_best(run, config, summary, folder / "best.pt")
+    render_epoch(*drawn, summary, config, run["epoch"])
+    logger.success(f"The {dict(MEASURES)[metric]} is the best so far, so best.pt was saved.")
+
+
+def finish_epoch(run: dict, results: tuple, config: dict, folder: Path) -> None:
+    """Record the epoch and show it: history, best model, checkpoint and curves."""
+    row, summary, drawn = results
     report: str = ""
 
     run["history"].append(row)
-    if summary[metric] > run["best"]:
-        run["best"] = summary[metric]
-        save_best(run, config, summary, folder / "best.pt")
-        note = f"The {dict(MEASURES)[metric]} is the best so far, so best.pt was saved."
+    # The best score must be known before it is written in the checkpoint.
+    keep_if_best(run, summary, drawn, config, folder)
     save_checkpoint(run, config, folder)
     write_history(run["history"], folder)
     plot_history(run["history"], folder / "plots")
     report = epoch_report(run["history"], config["train"]["epochs"])
-    logger.info(f"The results of the epoch follow.\n{report}\n{note}")
+    logger.info(f"The results of the epoch follow.\n{report}")
 
 
 def announce(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
@@ -145,6 +170,7 @@ def announce(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
         f"The results go to {folder}. The graphs in {folder / 'plots'} are drawn again "
         f"after every epoch. {rotation}"
     )
+    logger.info(f"Each time the model gets better, its results are drawn in {folder / 'renders'}.")
     logger.info(f"The layers of the model follow.\n{describe_model(run['model'], config)}")
 
 
@@ -153,8 +179,7 @@ def fit(config: dict) -> list:
     loaders: tuple = ()
     run: dict = {}
     folder: Path = Path()
-    row: dict = {}
-    summary: dict = {}
+    results: tuple = ()
 
     torch.set_num_threads(config["train"]["threads"])
     torch.manual_seed(config["train"]["seed"])
@@ -164,16 +189,20 @@ def fit(config: dict) -> list:
     announce(run, loaders, config, folder)
     while run["epoch"] < config["train"]["epochs"]:
         run["epoch"] += 1
-        row, summary = run_epoch(run, loaders, config)
-        finish_epoch(run, row, summary, config, folder)
+        results = run_epoch(run, loaders, config)
+        finish_epoch(run, results, config, folder)
     return run["history"]
 
 
 def main() -> None:
-    """Start a training from the command line."""
+    """Start a training from the command line, and keep its messages in "train.log"."""
     arguments: argparse.Namespace = parse_arguments()
+    config: dict = load_config(arguments.config, tuple(arguments.set))
+    record: int = log_to_file(Path(config["output"]["folder"]) / "train.log")
 
-    fit(load_config(arguments.config, tuple(arguments.set)))
+    fit(config)
+    # After an error the file stays open, so that the error is written in it too.
+    logger.remove(record)
 
 
 if __name__ == "__main__":

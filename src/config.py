@@ -8,6 +8,7 @@ The training pictures and the test pictures are in two folders:
     data:
       train_data: "a folder which holds images and labels"
       test_data:  "another folder of the same kind"
+      val_from_test: 0.5   # the share of the test folder used for validation
 """
 
 from pathlib import Path
@@ -79,6 +80,18 @@ def check_rotation(train: dict) -> None:
                          "number which is 0 or more.")
 
 
+def check_split(data: dict) -> None:
+    """Check the share of the test pictures which is used for validation.
+
+    0 and 1 are refused, because one of the two groups would have no picture.
+    """
+    share: object = data.get("val_from_test")
+
+    if type(share) not in (int, float) or not 0 < share < 1:
+        raise ValueError("The setting data.val_from_test must be a number between 0 and 1, "
+                         "such as 0.5.")
+
+
 def load_config(path: str, overrides: tuple = ()) -> dict:
     """Load the settings, apply the overrides and add the class names.
 
@@ -92,6 +105,7 @@ def load_config(path: str, overrides: tuple = ()) -> dict:
     for override in overrides:
         apply_override(config, override)
     check_rotation(config["train"])
+    check_split(config["data"])
     config["data"]["class_names"] = read_class_names(
         Path(config["data"]["classes_file"]).expanduser()
     )

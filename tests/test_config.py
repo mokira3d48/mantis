@@ -57,3 +57,10 @@ def test_datasets_with_other_classes_are_refused(toy_config_file: Path, tmp_path
     toy_config_file.write_text(yaml.safe_dump(config))
     with pytest.raises(ValueError, match="differ"):
         load_config(str(toy_config_file))
+
+
+@pytest.mark.parametrize("value", ["0", "1", "1.5", "-0.2", "half", "true"])
+def test_a_wrong_validation_share_is_refused(toy_config_file: Path, value: str) -> None:
+    """The share must be a number between 0 and 1, without the two ends."""
+    with pytest.raises(ValueError, match="val_from_test"):
+        load_config(str(toy_config_file), (f"data.val_from_test={value}",))

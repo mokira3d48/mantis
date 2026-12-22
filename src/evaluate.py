@@ -2,11 +2,11 @@
 
     python src/evaluate.py --config configs/numpr.yaml
 
-    best.pt + test_data --> measures --> test/report.json
-                                     --> curves, confusion matrix, examples
+    best.pt + test pictures --> measures --> test/report.json
+                                         --> curves, confusion matrix, examples
 
-The test pictures must never be used to choose settings. They only tell how
-good the finished model is.
+Only the test pictures which the validation did not use are read here. They
+must never be used to choose settings: they only tell how good the model is.
 """
 
 import argparse
@@ -19,14 +19,15 @@ from loguru import logger
 from checkpoint import load_file
 from complexity import count_operations
 from config import load_config
-from console import use_loguru
-from dataset import build_loader, read_dataset
+from console import log_to_file, use_loguru
+from dataset import build_loader, split_test_set
 from engine import collect
 from metrics import confusion_matrix, evaluate
 from model import build_model, fuse_model
 from plots import draw_example, plot_class_ap, plot_confusion, plot_pr_curve
 
 SUMMARY_NAMES = ("map50", "map50_95", "precision", "recall", "f1")
+SPEED_NAMES = ("prepare_ms", "model_ms", "decode_ms", "fps")
 
 
 def parse_arguments(words: list | None = None) -> argparse.Namespace:
@@ -53,6 +54,10 @@ def load_model(weights: Path, config: dict) -> tuple:
     if saved["data"]["class_names"] != config["data"]["class_names"]:
         raise ValueError("The classes of the saved model differ from those of the datasets.")
     config = {**config, "model": saved["model"], "preprocess": saved["preprocess"]}
+    # The pictures which chose this model must stay out of its final test.
+    if "val_from_test" in saved["data"]:
+        config["data"] = {**config["data"], "val_from_test": saved["data"]["val_from_test"],
+                          "split_seed": saved["data"]["split_seed"]}
     model = build_model(config)
     model.load_state_dict(state["model"])
     return fuse_model(model), config
@@ -94,10 +99,11 @@ def run_test(config: dict, weights: Path) -> dict:
     """Test a saved model on the test pictures and write the report."""
     model, config = load_model(weights, config)
     folder: Path = Path(config["output"]["folder"]) / "test"
-    paths: list = read_dataset(config["data"]["test_data"])
-    _, predictions, truths = collect(model, build_loader(paths, config, False), config, "Test")
+    paths, _ = split_test_set(config["data"])
+    values, predictions, truths = collect(model, build_loader(paths, config, False), config, "Test")
     report: dict = {"weights": str(weights), **measure(predictions, truths, config, folder)}
 
+    report["speed"] = {name: round(values[name], 2) for name in SPEED_NAMES}
     report["operations"] = count_operations(config)
     save_examples([str(path) for path in paths], predictions, config, folder)
     (folder / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -106,17 +112,21 @@ def run_test(config: dict, weights: Path) -> dict:
         f"{report['map50_95']:.3f}, the precision is {report['precision']:.3f} and the "
         f"recall is {report['recall']:.3f}."
     )
+    logger.info(f"The whole chain processed {values['fps']:.0f} pictures per second.")
     return report
 
 
 def main() -> None:
-    """Start the final test from the command line."""
+    """Start the final test from the command line, and keep its messages."""
     arguments: argparse.Namespace = parse_arguments()
     config: dict = load_config(arguments.config, tuple(arguments.set))
     default: Path = Path(config["output"]["folder"]) / "best.pt"
+    record: int = log_to_file(Path(config["output"]["folder"]) / "test" / "test.log")
 
     torch.set_num_threads(config["train"]["threads"])
     run_test(config, Path(arguments.weights or default))
+    # After an error the file stays open, so that the error is written in it too.
+    logger.remove(record)
 
 
 if __name__ == "__main__":

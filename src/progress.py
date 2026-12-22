@@ -2,7 +2,7 @@
 
     during an epoch
 
-    Epoch 3/100 train   45%|####      | 63/139 [00:35<00:42, loss=3.214 heat=1.201 ...]
+    Epoch 3/100 train   45%|####      | 63/139 [00:35<00:42, fps=52 loss=3.214 ...]
 
     at the end of an epoch
 
@@ -11,9 +11,13 @@
       training        ...
     measures            now   change     best
       mAP@0.5         ...
+    speed           prepare    model   decode      fps
+      training        ...
 """
 
 from tqdm import tqdm
+
+from speed import PARTS
 
 # The names of the errors, and the titles of their columns.
 LOSSES = (("loss", "total"), ("heat", "heat"), ("size", "size"), ("offset", "offset"),
@@ -33,13 +37,14 @@ def progress_bar(items, label: str, total: int | None = None) -> tqdm:
     return tqdm(items, desc=label, total=total, bar_format=BAR_SHAPE, dynamic_ncols=True)
 
 
-def show_losses(bar: tqdm, losses: dict) -> None:
-    """Write the mean errors of the epoch so far at the end of the bar.
+def show_losses(bar: tqdm, losses: dict, fps: float) -> None:
+    """Write the live speed and the mean errors so far at the end of the bar.
 
-    The names are short, so that the line fits in a small window.
+    "fps" is the speed of the latest batch. It comes first, so that a small
+    window never hides it. The names are short, for the same reason.
     """
     bar.set_postfix_str(
-        f"loss={losses['loss']:.3f} heat={losses['heat']:.3f} size={losses['size']:.3f} "
+        f"fps={fps:.0f} loss={losses['loss']:.3f} heat={losses['heat']:.3f} size={losses['size']:.3f} "
         f"off={losses['offset']:.3f} cls={losses['class']:.3f}", refresh=False)
 
 
@@ -63,6 +68,27 @@ def loss_table(row: dict) -> list:
     for side, title in (("train", "training"), ("val", "validation")):
         lines.append(f"  {title:<14}"
                      + "".join(f"{row[f'{side}_{name}']:>9.3f}" for name, _ in LOSSES))
+    return lines
+
+
+def format_time(milliseconds: float) -> str:
+    """Write the time of one part, or "-" when this part did not run."""
+    return f"{milliseconds:.1f} ms" if milliseconds else "-"
+
+
+def speed_table(row: dict) -> list:
+    """Give the time of one picture in each part, and the speed of the whole.
+
+    These are the means of the epoch. The training has no decoding.
+    """
+    lines: list = [f"{'speed':<16}" + "".join(f"{part:>9}" for part in PARTS) + f"{'fps':>9}"]
+    side: str = ""
+    title: str = ""
+    times: str = ""
+
+    for side, title in (("train", "training"), ("val", "validation")):
+        times = "".join(f"{format_time(row[f'{side}_{part}_ms']):>9}" for part in PARTS)
+        lines.append(f"  {title:<14}{times}{row[f'{side}_fps']:>9.1f}")
     return lines
 
 
@@ -90,4 +116,5 @@ def epoch_report(history: list, epochs: int) -> str:
     lines += loss_table(row)
     lines.append(f"{'measures':<16}{'now':>9}{'change':>9}{'best':>9}")
     lines += [measure_line(history, name, title) for name, title in MEASURES]
+    lines += speed_table(row)
     return "\n".join(lines)

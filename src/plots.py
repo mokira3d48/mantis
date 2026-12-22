@@ -1,9 +1,12 @@
-"""Draw the curves of the training and the pictures of the final test.
+"""Draw the curves of the training, the renders of the best epochs and the final test.
 
-    history rows --> losses.png, scores.png, learning_rate.png
-    test results --> pr_curve.png, class_ap.png, confusion.png, examples/
+    history rows       --> losses.png, scores.png, learning_rate.png
+    validation results --> renders/epoch_001/pictures.jpg, pr_curve.png,
+                           class_ap.png, confusion.png
+    test results       --> pr_curve.png, class_ap.png, confusion.png, examples/
 """
 
+import math
 from pathlib import Path
 
 import matplotlib
@@ -16,6 +19,7 @@ import numpy as np
 from matplotlib.patches import Rectangle
 from PIL import Image
 
+from metrics import confusion_matrix
 from preprocess import fit_size
 
 LOSS_NAMES = {"loss": "total", "heat": "centres", "size": "sizes",
@@ -153,3 +157,74 @@ def draw_example(picture: str, prediction: dict, settings: dict, names: list, pa
             draw_box(axis, box * scale, f"{names[label]} {score:.2f}")
     axis.axis("off")
     save_figure(figure, path)
+
+
+def draw_panel(axis: plt.Axes, picture: str, prediction: dict, truth: dict,
+               config: dict) -> None:
+    """Draw one picture with the truth and with what the model found.
+
+    The true boxes are green and dashed. The found boxes are red, with their
+    names. Boxes whose score is under "eval.score_threshold" are hidden.
+    """
+    names: list = config["data"]["class_names"]
+    image: Image.Image = Image.open(picture)
+    _, width, height = fit_size(image.width, image.height, config["preprocess"]["input_size"])
+    shown: np.ndarray = prediction["scores"] >= config["eval"]["score_threshold"]
+    scale: np.ndarray = np.empty(0)
+    box: np.ndarray = np.empty(0)
+
+    # A small copy is enough on the screen, and it is drawn much faster.
+    image.thumbnail((480, 480))
+    scale = np.array([image.width / width, image.height / height] * 2)
+    axis.imshow(image.convert("RGB"))
+    for box in truth["boxes"] * scale:
+        axis.add_patch(Rectangle(box[:2], box[2] - box[0], box[3] - box[1], fill=False,
+                                 color="lime", linewidth=2.5, linestyle="--"))
+    for box, label in zip(prediction["boxes"][shown] * scale, prediction["labels"][shown]):
+        draw_box(axis, box, names[label])
+    axis.set_title(f"found {shown.sum()}, true {len(truth['boxes'])}", fontsize=10)
+
+
+def plot_pictures(paths: list, found: tuple, config: dict, title: str, path: Path) -> None:
+    """Draw a sheet of validation pictures, four in each line.
+
+    "found" holds the predictions and the truths of all the pictures. The same
+    pictures are chosen every time, so that the progress can be seen.
+    """
+    predictions, truths = found
+    count: int = min(config["eval"].get("epoch_pictures", 12), len(paths))
+    columns: int = min(4, count)
+    lines: int = math.ceil(count / columns)
+    figure, axes = plt.subplots(lines, columns, figsize=(4.5 * columns, 3.4 * lines),
+                                squeeze=False)
+    index: int = 0
+    chosen: int = 0
+
+    for axis in axes.flat:
+        axis.axis("off")
+    for index in range(count):
+        chosen = index * len(paths) // count
+        draw_panel(axes.flat[index], str(paths[chosen]), predictions[chosen], truths[chosen],
+                   config)
+    figure.suptitle(f"{title}\nGreen dashed boxes are the truth. "
+                    "Red boxes are what the model found.")
+    save_figure(figure, path)
+
+
+def render_epoch(paths: list, found: tuple, summary: dict, config: dict, epoch: int) -> None:
+    """Draw the results of one validation in "renders/epoch_<number>/".
+
+    Setting "eval.epoch_pictures" to 0 switches these drawings off.
+    """
+    folder: Path = Path(config["output"]["folder"]) / "renders" / f"epoch_{epoch:03d}"
+    names: list = config["data"]["class_names"]
+    threshold: float = config["eval"]["score_threshold"]
+    title: str = f"Epoch {epoch}, validation: mAP@0.5 = {summary['map50']:.3f}"
+
+    if config["eval"].get("epoch_pictures", 12) < 1:
+        return
+    plot_pictures(paths, found, config, title, folder / "pictures.jpg")
+    plot_pr_curve(summary["curve"], folder / "pr_curve.png")
+    plot_class_ap(names, summary, folder / "class_ap.png")
+    plot_confusion(confusion_matrix(*found, len(names), threshold), names,
+                   folder / "confusion.png")

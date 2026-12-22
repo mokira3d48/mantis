@@ -10,9 +10,13 @@ from pathlib import Path
 
 
 def write_history(rows: list, folder: Path) -> None:
-    """Write all the rows again in both files."""
+    """Write all the rows again in both files.
+
+    A training which is continued may have new columns. They stay empty in the
+    older rows.
+    """
     text: str = json.dumps(rows, indent=2)
-    names: list = list(rows[0])
+    names: list = list(dict.fromkeys(name for row in rows for name in row))
     writer: csv.DictWriter
 
     folder.mkdir(parents=True, exist_ok=True)

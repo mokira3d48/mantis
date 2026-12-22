@@ -13,6 +13,7 @@ optimiser, the scheduler and the history.
 from pathlib import Path
 
 import torch
+from loguru import logger
 
 STATEFUL = ("model", "ema", "optimizer", "scheduler")
 
@@ -74,6 +75,7 @@ def save_checkpoint(run: dict, config: dict, folder: Path) -> None:
     save_file(state, checkpoints / f"epoch_{run['epoch']:03d}.pt")
     save_file(state, checkpoints / "last.pt")
     remove_old_checkpoints(checkpoints, run["epoch"], config["train"].get("keep_checkpoints"))
+    logger.info(f"The checkpoint of epoch {run['epoch']} was saved successfully.")
 
 
 def save_best(run: dict, config: dict, summary: dict, path: Path) -> None:
@@ -89,8 +91,19 @@ def save_best(run: dict, config: dict, summary: dict, path: Path) -> None:
     save_file(state, path)
 
 
-def restore(run: dict, path: Path) -> None:
-    """Put a run back in the state of a saved checkpoint."""
+def validation_pictures(config: dict) -> tuple:
+    """Give the settings which decide what the validation pictures are."""
+    data: dict = config["data"]
+
+    return data["test_data"], data.get("val_from_test"), data["split_seed"]
+
+
+def restore(run: dict, path: Path, config: dict) -> None:
+    """Put a run back in the state of a saved checkpoint.
+
+    When the validation pictures have changed, the saved best score is
+    forgotten, because scores on different pictures cannot be compared.
+    """
     state: dict = load_file(path)
     name: str = ""
 
@@ -98,3 +111,10 @@ def restore(run: dict, path: Path) -> None:
         run[name].load_state_dict(state[name])
     run.update({name: state[name] for name in ("epoch", "best", "updates", "history")})
     torch.set_rng_state(state["random_state"])
+    if validation_pictures(state["config"]) != validation_pictures(config):
+        run["best"] = -1.0
+        logger.warning(
+            "The validation pictures are not those of the saved training, so its best score is "
+            "forgotten and the next epoch writes a new best.pt. The curves will mix two kinds of "
+            "scores. A new training in another output.folder would be cleaner."
+        )

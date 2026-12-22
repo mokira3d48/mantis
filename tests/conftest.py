@@ -66,13 +66,13 @@ def toy_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     (root / "data.yaml").write_text("names: ['0', '1']\n")
     draw_folder(root / "train", 24, 1)
-    draw_folder(root / "test", 8, 2)
+    draw_folder(root / "test", 16, 2)
     return root
 
 
 def shrink_settings(config: dict, root: Path, output: Path) -> dict:
     """Turn the real settings into very small ones for quick tests."""
-    config["data"].update(classes_file=str(root / "data.yaml"), val_fraction=0.25,
+    config["data"].update(classes_file=str(root / "data.yaml"), val_from_test=0.5,
                           train_data=str(root / "train"),
                           test_data=str(root / "test"))
     config["preprocess"].update(input_size=128, window=31)
@@ -80,7 +80,7 @@ def shrink_settings(config: dict, root: Path, output: Path) -> dict:
                            neck_channels=16, hidden=32, max_detections=16)
     config["train"].update(epochs=2, batch_size=6, workers=0, warmup_epochs=1, resume=False,
                            keep_checkpoints=3)
-    config["eval"]["examples"] = 2
+    config["eval"].update(examples=2, epoch_pictures=2)
     config["output"]["folder"] = str(output)
     return config
 
