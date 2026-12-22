@@ -1,0 +1,181 @@
+"""Train the model, with a validation, a checkpoint and curves at every epoch.
+
+    python src/train.py --config configs/numpr.yaml
+    python src/train.py --config configs/numpr.yaml --set train.epochs=5
+
+A training which has stopped is continued when "train.resume" is true in the
+settings file.
+
+    for each epoch:
+        learn --> validate --> history --> checkpoint --> best model? --> curves
+"""
+
+import argparse
+import time
+from pathlib import Path
+
+import torch
+import yaml
+from loguru import logger
+
+from architecture import describe_model
+from checkpoint import restore, save_best, save_checkpoint
+from config import load_config
+from console import use_loguru
+from dataset import build_loader, read_dataset, split_by_source
+from engine import (make_ema, make_optimizer, make_scheduler, train_one_epoch,
+                    validate)
+from history import write_history
+from model import build_model
+from plots import plot_history
+from progress import MEASURES, epoch_report
+
+
+def parse_arguments(words: list | None = None) -> argparse.Namespace:
+    """Read the options given on the command line."""
+    parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Train the detector.")
+
+    parser.add_argument("--config", default="configs/numpr.yaml", help="The settings file.")
+    parser.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
+                        help="Change one setting of the file.")
+    return parser.parse_args(words)
+
+
+def prepare_data(config: dict) -> tuple:
+    """Build the training loader and the validation loader."""
+    data: dict = config["data"]
+    paths: list = read_dataset(data["train_data"])
+    training, validation = split_by_source(paths, data["val_fraction"], data["split_seed"])
+
+    logger.info(f"We train on {len(training)} pictures and validate on {len(validation)}.")
+    return build_loader(training, config, True), build_loader(validation, config, False)
+
+
+def create_run(config: dict, steps: int) -> dict:
+    """Create the model and everything that changes during the training."""
+    model: torch.nn.Module = build_model(config)
+    optimizer: torch.optim.Optimizer = make_optimizer(model, config["train"])
+
+    return {
+        "model": model, "ema": make_ema(model), "optimizer": optimizer,
+        "scheduler": make_scheduler(optimizer, config["train"], steps),
+        "epoch": 0, "best": -1.0, "updates": 0, "history": [],
+    }
+
+
+def start_folder(run: dict, config: dict) -> Path:
+    """Prepare the output folder, and load the last checkpoint if asked.
+
+    "train.resume" asks for it. A new training never writes over the results of
+    an older one.
+    """
+    folder: Path = Path(config["output"]["folder"])
+    last: Path = folder / "checkpoints" / "last.pt"
+    resume: bool = config["train"].get("resume", False)
+
+    if resume and not last.exists():
+        raise FileNotFoundError(
+            f"There is no training to continue in {folder}. Set train.resume to false "
+            "to start a new one."
+        )
+    if resume:
+        restore(run, last)
+    elif last.exists():
+        raise FileExistsError(
+            f"The folder {folder} already holds a training. Set train.resume to true to "
+            "continue it, or choose another output.folder."
+        )
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    return folder
+
+
+def make_row(run: dict, losses: tuple, summary: dict, seconds: float) -> dict:
+    """Build the line of the history for one epoch."""
+    training, validation = losses
+    row: dict = {"epoch": run["epoch"], "seconds": round(seconds, 1),
+                 "learning_rate": run["optimizer"].param_groups[0]["lr"]}
+
+    row.update({f"train_{name}": value for name, value in training.items()})
+    row.update({f"val_{name}": value for name, value in validation.items()})
+    row.update({name: summary[name] for name in
+                ("map50", "map50_95", "precision", "recall", "f1")})
+    return row
+
+
+def run_epoch(run: dict, loaders: tuple, config: dict) -> tuple:
+    """Train for one epoch, then validate the smooth model."""
+    start: float = time.time()
+    training: dict = train_one_epoch(run, loaders[0], config)
+    label: str = f"Epoch {run['epoch']}/{config['train']['epochs']} valid"
+    validation, summary = validate(run["ema"], loaders[1], config, label)
+    return make_row(run, (training, validation), summary, time.time() - start), summary
+
+
+def finish_epoch(run: dict, row: dict, summary: dict, config: dict, folder: Path) -> None:
+    """Record the epoch and show it: history, best model, checkpoint and curves."""
+    metric: str = config["train"]["best_metric"]
+    note: str = "The best model did not change."
+    report: str = ""
+
+    run["history"].append(row)
+    if summary[metric] > run["best"]:
+        run["best"] = summary[metric]
+        save_best(run, config, summary, folder / "best.pt")
+        note = f"The {dict(MEASURES)[metric]} is the best so far, so best.pt was saved."
+    save_checkpoint(run, config, folder)
+    write_history(run["history"], folder)
+    plot_history(run["history"], folder / "plots")
+    report = epoch_report(run["history"], config["train"]["epochs"])
+    logger.info(f"The results of the epoch follow.\n{report}\n{note}")
+
+
+def announce(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
+    """Tell what is going to be trained, for how long and where it is written."""
+    count: int = sum(value.numel() for value in run["model"].parameters())
+    keep: int | None = config["train"].get("keep_checkpoints")
+    rotation: str = ("Every checkpoint is kept." if keep is None else
+                     f"Old checkpoints are deleted, and the newest {keep} are kept.")
+
+    logger.info(
+        f"We train a model of {count} parameters. There are {config['train']['epochs']} epochs "
+        f"of {len(loaders[0])} batches, and {run['epoch']} epochs are already done."
+    )
+    logger.info(
+        f"The results go to {folder}. The graphs in {folder / 'plots'} are drawn again "
+        f"after every epoch. {rotation}"
+    )
+    logger.info(f"The layers of the model follow.\n{describe_model(run['model'], config)}")
+
+
+def fit(config: dict) -> list:
+    """Run the whole training and give its history."""
+    loaders: tuple = ()
+    run: dict = {}
+    folder: Path = Path()
+    row: dict = {}
+    summary: dict = {}
+
+    torch.set_num_threads(config["train"]["threads"])
+    torch.manual_seed(config["train"]["seed"])
+    loaders = prepare_data(config)
+    run = create_run(config, len(loaders[0]))
+    folder = start_folder(run, config)
+    announce(run, loaders, config, folder)
+    while run["epoch"] < config["train"]["epochs"]:
+        run["epoch"] += 1
+        row, summary = run_epoch(run, loaders, config)
+        finish_epoch(run, row, summary, config, folder)
+    return run["history"]
+
+
+def main() -> None:
+    """Start a training from the command line."""
+    arguments: argparse.Namespace = parse_arguments()
+
+    fit(load_config(arguments.config, tuple(arguments.set)))
+
+
+if __name__ == "__main__":
+    use_loguru()
+    main()

@@ -1,0 +1,81 @@
+# These are the settings of the experiment on the NumPR number plates.
+# Every value can also be changed from the command line, for example with
+# "--set train.epochs=5".
+
+data:
+  # This file gives the names of the classes. All the datasets must number them in this way.
+  classes_file: /home/dr_mokira/Datasets/NumPR/data.yaml
+  # Each of these two folders holds "images" and "labels".
+  train_data: "/home/dr_mokira/Datasets/NumPR/train"
+  test_data: "/home/dr_mokira/Datasets/NumPR/test"
+  # There is no validation folder, so we keep this share of the training pictures.
+  val_fraction: 0.1
+  split_seed: 42
+
+preprocess:
+  input_size: 256
+  # Set this value to false to test the model without the threshold step.
+  threshold: true
+  # The window is the side of the small area around each pixel.
+  window: 63
+  # A pixel is ink when it is darker than its area by at least this amount.
+  offset: 0.05
+
+augment:
+  # These values change the training pictures, so the model meets many situations.
+  scale: [0.55, 1.15]
+  stretch: [0.7, 1.5]
+  rotation: 18.0
+  shear: 8.0
+  brightness: 0.2
+  contrast: 0.4
+  noise: 0.04
+  invert_probability: 0.1
+  # Some pictures lose details, as when a small plate is enlarged.
+  blur_probability: 0.3
+  blur_factor: [1.5, 3.0]
+
+model:
+  # There is one number for the first layer and one for each of the four stages.
+  channels: [8, 16, 32, 64, 64]
+  blocks: [2, 4, 3, 2]
+  neck_channels: 24
+  hidden: 96
+  max_detections: 128
+
+train:
+  epochs: 100
+  # Set this value to true to continue the training saved in the output folder.
+  resume: true
+  # A checkpoint is saved at every epoch. Only this number of the newest ones is
+  # kept, and the older ones are deleted. Write "null" to keep them all.
+  keep_checkpoints: 3
+  batch_size: 32
+  learning_rate: 0.004
+  weight_decay: 0.02
+  warmup_epochs: 3
+  ema_decay: 0.998
+  box_jitter: 0.1
+  label_smoothing: 0.05
+  workers: 4
+  threads: 4
+  seed: 42
+  # The best model is chosen with this value, which can be "map50" or "map50_95".
+  best_metric: map50_95
+
+loss:
+  heat: 1.0
+  size: 1.0
+  offset: 1.0
+  class: 1.0
+
+eval:
+  # A very low minimum score is needed to compute the mAP correctly.
+  score_minimum: 0.01
+  # This higher score is used for precision, recall and the drawn pictures.
+  score_threshold: 0.3
+  nms_iou: 0.6
+  examples: 24
+
+output:
+  folder: runs/numpr

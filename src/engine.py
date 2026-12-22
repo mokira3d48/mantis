@@ -1,0 +1,170 @@
+"""Run one pass of training or of validation.
+
+    one epoch of training          one validation
+    ---------------------          --------------
+    batch --> loss --> step        batch --> loss and boxes --> measures
+                  |                (with the smooth copy of the model)
+                  +--> update the smooth copy (EMA) of the model
+"""
+
+import copy
+import math
+
+import torch
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+from decode import detect
+from losses import compute_loss
+from metrics import evaluate
+from progress import progress_bar, show_losses
+
+
+def make_optimizer(model: torch.nn.Module, settings: dict) -> torch.optim.Optimizer:
+    """Create the AdamW optimiser.
+
+    The weight decay is not applied to the biases and to the normalisations.
+    """
+    weights: list = [value for value in model.parameters() if value.ndim > 1]
+    others: list = [value for value in model.parameters() if value.ndim <= 1]
+    groups: list = [
+        {"params": weights, "weight_decay": settings["weight_decay"]},
+        {"params": others, "weight_decay": 0.0},
+    ]
+
+    return torch.optim.AdamW(groups, lr=settings["learning_rate"])
+
+
+def rate_factor(step: int, warmup: int, total: int) -> float:
+    """Give the share of the learning rate to use at one step.
+
+        rate |    .--.
+             |   /     `--.
+             |  /          `--._
+             | /                `---   (warm-up, then a cosine slope)
+             +-------------------------> steps
+    """
+    progress: float = min(1.0, max(0.0, (step - warmup) / max(1, total - warmup)))
+
+    if step < warmup:
+        return (step + 1) / warmup
+    return 0.01 + 0.99 * (1 + math.cos(math.pi * progress)) / 2
+
+
+def make_scheduler(optimizer: torch.optim.Optimizer, settings: dict,
+                   steps: int) -> torch.optim.lr_scheduler.LambdaLR:
+    """Create the schedule, where "steps" is the number of batches per epoch."""
+    warmup: int = settings["warmup_epochs"] * steps
+    total: int = settings["epochs"] * steps
+
+    return torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lambda step: rate_factor(step, warmup, total)
+    )
+
+
+def make_ema(model: torch.nn.Module) -> torch.nn.Module:
+    """Create the smooth copy of the model, which is the one we keep and test."""
+    smooth: torch.nn.Module = copy.deepcopy(model).eval()
+
+    return smooth.requires_grad_(False)
+
+
+@torch.no_grad()
+def update_ema(smooth: torch.nn.Module, model: torch.nn.Module, updates: int,
+               decay: float) -> None:
+    """Move the smooth copy a little towards the current model.
+
+    The copy follows the model quickly at the start and more slowly later.
+    """
+    rate: float = decay * (1 - math.exp(-updates / 200))
+    average: torch.Tensor = torch.empty(0)
+    current: torch.Tensor = torch.empty(0)
+
+    for average, current in zip(smooth.state_dict().values(), model.state_dict().values()):
+        if average.dtype.is_floating_point:
+            average.mul_(rate).add_(current, alpha=1 - rate)
+        else:
+            average.copy_(current)
+
+
+def train_step(run: dict, batch: dict, config: dict) -> dict:
+    """Learn from one batch and give the losses as plain numbers."""
+    model: torch.nn.Module = run["model"]
+    loss, parts = compute_loss(model, model(batch["images"]), batch, config)
+
+    if not torch.isfinite(loss):
+        raise RuntimeError("The loss is no longer a finite number, so training stops.")
+    run["optimizer"].zero_grad(set_to_none=True)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
+    run["optimizer"].step()
+    run["scheduler"].step()
+    run["updates"] += 1
+    update_ema(run["ema"], model, run["updates"], config["train"]["ema_decay"])
+    return {"loss": loss.item(), **{name: value.item() for name, value in parts.items()}}
+
+
+def average(records: list) -> dict:
+    """Give the mean of each value over a list of dictionaries."""
+    names: list = list(records[0])
+
+    return {name: sum(record[name] for record in records) / len(records) for name in names}
+
+
+def train_one_epoch(run: dict, loader: DataLoader, config: dict) -> dict:
+    """Show all the training pictures once and give the mean losses."""
+    bar: tqdm = progress_bar(loader, f"Epoch {run['epoch']}/{config['train']['epochs']} train")
+    records: list = []
+    batch: dict = {}
+
+    run["model"].train()
+    for batch in bar:
+        records.append(train_step(run, batch, config))
+        show_losses(bar, average(records))
+    return average(records)
+
+
+def truths_of(batch: dict) -> list:
+    """Give the true boxes and classes of a batch as NumPy arrays."""
+    return [
+        {"boxes": boxes.numpy(), "labels": labels.numpy()}
+        for boxes, labels in zip(batch["boxes"], batch["labels"])
+    ]
+
+
+def collect_batch(model: torch.nn.Module, batch: dict, config: dict) -> tuple:
+    """Give the losses, the predictions and the truths of one batch."""
+    outputs: dict = model(batch["images"])
+    loss, parts = compute_loss(model, outputs, batch, config)
+    values: dict = {"loss": loss.item(), **{key: value.item() for key, value in parts.items()}}
+
+    return values, detect(model, outputs, config), truths_of(batch)
+
+
+@torch.no_grad()
+def collect(model: torch.nn.Module, loader: DataLoader, config: dict, label: str) -> tuple:
+    """Run the model on all the pictures of a loader.
+
+    The result holds the mean losses, the predictions and the truths. The
+    "label" is the text shown in front of the progress bar.
+    """
+    bar: tqdm = progress_bar(loader, label)
+    records: list = []
+    batch: dict = {}
+
+    model.eval()
+    for batch in bar:
+        records.append(collect_batch(model, batch, config))
+        show_losses(bar, average([losses for losses, _, _ in records]))
+    return (average([losses for losses, _, _ in records]),
+            [picture for _, found, _ in records for picture in found],
+            [picture for _, _, truth in records for picture in truth])
+
+
+def validate(model: torch.nn.Module, loader: DataLoader, config: dict, label: str) -> tuple:
+    """Give the mean validation losses and all the measures."""
+    losses, predictions, truths = collect(model, loader, config, label)
+    classes: int = len(config["data"]["class_names"])
+    threshold: float = config["eval"]["score_threshold"]
+
+    return losses, evaluate(predictions, truths, classes, threshold)
