@@ -52,12 +52,15 @@ def load_model(weights: Path, config: dict) -> tuple:
     """
     state: dict = load_file(weights)
     saved: dict = state["config"]
+    names: list = saved["data"]["class_names"]
     model: torch.nn.Module
 
-    if saved["data"]["class_names"] != config["data"]["class_names"]:
+    # An older model may name fewer characters, but in the same order.
+    if names != config["data"]["class_names"][: len(names)]:
         raise ValueError("The classes of the saved model differ from those of the datasets.")
     config = {**config, "model": saved["model"],
-              "data": {**config["data"], "preprocess": saved["data"]["preprocess"]}}
+              "data": {**config["data"], "class_names": names,
+                       "preprocess": saved["data"]["preprocess"]}}
     # The pictures which chose this model must stay out of its final test.
     if "val_from_test" in saved["data"]:
         config["data"] = {**config["data"], "val_from_test": saved["data"]["val_from_test"],

@@ -1,11 +1,13 @@
 """Test the cleaning of the pictures and the changes made for training."""
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from augment import (change_light, clip_boxes, lose_details, random_matrix,
                      transform_boxes, warp_image)
-from preprocess import box_mean, extract_ink, fit_size, gaussian_blur, pad_to_square
+from preprocess import (box_mean, edge_strength, extract_ink, fit_size, gaussian_blur,
+                        local_contrast, pad_to_square, prepare_picture)
 
 SETTINGS = {"threshold": True, "window": 15, "offset": 0.05}
 CHANGES = {"scale": [0.4, 1.0], "stretch": [0.8, 1.2], "rotation": 15, "shear": 5, "size": 128}
@@ -89,6 +91,14 @@ def test_boxes_mostly_outside_are_removed() -> None:
     assert clipped.min() >= 0
 
 
+@pytest.mark.parametrize("size", [128, 256])
+def test_a_small_character_counts_at_every_size(size: int) -> None:
+    """The smallest box which is asked of the model follows the size of the square."""
+    share: np.ndarray = np.array([[0.0, 0.0, 4 / 256, 7 / 256], [0.0, 0.0, 2 / 256, 7 / 256]])
+
+    assert clip_boxes(share * size, size)[1].tolist() == [True, False]
+
+
 def test_light_changes_stay_between_zero_and_one() -> None:
     """The changed picture keeps valid values and its size."""
     settings: dict = {"contrast": 0.4, "brightness": 0.2, "noise": 0.04, "blur_factor": [2, 2],
@@ -99,3 +109,41 @@ def test_light_changes_stay_between_zero_and_one() -> None:
 
     assert result.shape == grey.shape and result.dtype == np.float32
     assert result.min() >= 0 and result.max() <= 1
+
+
+def writing() -> np.ndarray:
+    """Draw a grey square with a darker cross, like a stroke of writing."""
+    grey: np.ndarray = np.full((32, 32), 0.8, dtype=np.float32)
+
+    grey[8:24, 14:18] = 0.2
+    grey[14:18, 8:24] = 0.2
+    return grey
+
+
+def test_the_contrast_view_resists_a_poor_light() -> None:
+    """A darker and paler picture keeps nearly the same contrast view."""
+    clear: np.ndarray = local_contrast(writing(), 15)
+    poor: np.ndarray = local_contrast(writing() * 0.4 + 0.05, 15)
+
+    assert np.abs(clear - poor).max() < 0.1
+    assert clear.min() < -0.3 and np.abs(clear).max() <= 1
+
+
+def test_the_edges_do_not_care_about_the_colour_of_the_writing() -> None:
+    """Dark writing on white and white writing on dark have the same edges."""
+    dark: np.ndarray = edge_strength(local_contrast(writing(), 15))
+    pale: np.ndarray = edge_strength(local_contrast(1 - writing(), 15))
+
+    assert np.allclose(dark, pale, atol=1e-5)
+    assert dark.max() > 0.3 and dark.min() == 0
+
+
+def test_each_view_is_one_layer_with_nothing_outside_the_picture() -> None:
+    """The three views have the size of the model, and 0 outside the picture."""
+    settings: dict = {**SETTINGS, "input_size": 32, "detail": 2,
+                      "channels": ["ink", "contrast", "edges"]}
+    picture: Image.Image = Image.fromarray((writing() * 255).astype(np.uint8)).resize((64, 32))
+    views: np.ndarray = prepare_picture(picture, settings)
+
+    assert views.shape == (3, 32, 32) and views.dtype == np.float32
+    assert not views[:, 16:].any() and views[:, :16].any(axis=(1, 2)).all()

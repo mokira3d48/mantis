@@ -80,6 +80,11 @@ def transform_boxes(boxes: np.ndarray, matrix: np.ndarray) -> np.ndarray:
     return np.concatenate([centres - extent, centres + extent], axis=1).astype(np.float32)
 
 
+# A character keeps its box when its sides reach these shares of the square. It
+# is 3 x 6 pixels at 256, and the same character counts at every size.
+SMALLEST_BOX = (3 / 256, 6 / 256)
+
+
 def clip_boxes(boxes: np.ndarray, size: int) -> tuple:
     """Cut the boxes at the edges of the square.
 
@@ -90,7 +95,7 @@ def clip_boxes(boxes: np.ndarray, size: int) -> tuple:
     sides: np.ndarray = clipped[:, 2:] - clipped[:, :2]
     full: np.ndarray = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1)
     visible: np.ndarray = np.prod(sides, axis=1) / np.maximum(full, 1e-6)
-    keep: np.ndarray = (visible >= 0.5) & (sides[:, 0] >= 3) & (sides[:, 1] >= 6)
+    keep: np.ndarray = (visible >= 0.5) & (sides >= np.multiply(SMALLEST_BOX, size)).all(axis=1)
 
     return clipped, keep
 

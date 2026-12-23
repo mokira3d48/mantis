@@ -1,6 +1,6 @@
 <div align="center">
 
-# digic
+# MANTIS
 
 **A Small and Fast Model That Finds and Reads Characters in a Picture**
 
@@ -8,7 +8,7 @@ English | [Spécifications en français](docs/specs.md)
 
 ![Python 3.10](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
 ![PyTorch 2.14](https://img.shields.io/badge/PyTorch-2.14-EE4C2C?logo=pytorch&logoColor=white)
-![48.13 million operations](https://img.shields.io/badge/operations-48.13_M-2ea44f)
+![48.07 million operations](https://img.shields.io/badge/operations-48.07_M-2ea44f)
 
 </div>
 
@@ -60,7 +60,7 @@ The project holds one model. No trained copy is delivered with the code, so you 
 
 | Model | Classes | Parameters | Operations per picture | Size of the saved file |
 | :--- | :---: | :---: | :---: | :---: |
-| **digic** with the NumPR settings | 36 (`0` to `9` and `A` to `Z`) | 58,033 | 48.13 million | about 290 KB |
+| **digic** with the NumPR settings | 62 outputs, of which 36 are learned (`0` to `9` and `A` to `Z`) | 60,555 | 48.07 million | about 300 KB |
 
 The next drawing shows the path of one picture through the model, and the cost of each step.
 
@@ -68,18 +68,18 @@ The next drawing shows the path of one picture through the model, and the cost o
   Your picture (any size)
          |
          v
-  +-------------+   It makes the picture smaller, turns it grey, softens it
-  |  Cleaning   |   and keeps only ink (1) and paper (0).         2.82 million
-  +-------------+   The result is a square of 256 x 256 pixels.
+  +-------------+   It turns the picture grey and cleans it at 256 x 256 pixels,
+  |  Cleaning   |   then halves it to 128 x 128.                   2.88 million
+  +-------------+
          |
          v
   +-------------+   Four stages look for strokes, then curves,
-  |  Backbone   |   then whole shapes.                           23.86 million
+  |  Backbone   |   then whole shapes.                            23.86 million
   +-------------+
          |
          v
   +-------------+   It mixes what the four stages saw into
-  |    Neck     |   24 maps of 64 x 64 cells.                    12.19 million
+  |    Neck     |   24 maps of 64 x 64 cells.                     12.19 million
   +-------------+
          |
          +------------------------------+
@@ -89,19 +89,33 @@ The next drawing shows the path of one picture through the model, and the cost o
   |  Box head   |  boxes         |  Classifier  |  It reads 9 points
   |  WHERE?     | -------------> |  WHICH ONE?  |  inside each box.
   +-------------+                +--------------+
-    2.75 million                    6.19 million
+    1.99 million                    6.83 million
          |                              |
          +--------------+---------------+
                         |
                         v
           Boxes with names. Boxes that cover each other are removed.
 
-  Other small sums: 0.32 million.          TOTAL: 48.13 million
+  Other small sums: 0.32 million.          TOTAL: 48.07 million
 ```
 
 *Figure 2. The five parts of the model. One "million" means one million additions and multiplications.*
 
-The classifier is counted for 128 characters, which is the most that the model can return. You can check all these numbers with the command `python src/complexity.py`.
+The classifier is counted for 128 characters, which is the most that the model returns. Each character costs about 53,000 operations, so a picture with 10 characters needs far less than the total above. You can check all these numbers with the command `python src/complexity.py`.
+
+The box head uses one more idea to save operations. It needs the map of centres in every cell, but it needs the size of a box only where a centre was found.
+
+```
+   maps of the box head (64 x 64 cells)
+        |
+        +--> every cell   ----------->  1 number:  "Is there a centre here?"
+        |
+        +--> 128 cells at most ------>  4 numbers: the size and the correction
+```
+
+*Figure 3. The box head works in full only where it is useful.*
+
+This saves 0.76 million operations, and the answers stay exactly the same.
 
 Figure 2 shows the five parts, but each part is made of many layers. To see every one of them, run the following command. The training also prints this table when it starts.
 
@@ -109,28 +123,40 @@ Figure 2 shows the five parts, but each part is made of many layers. To see ever
 .venv/bin/python src/architecture.py --config configs/numpr.yaml
 ```
 
-The table is made by the [torchinfo](https://github.com/TylerYep/torchinfo) library, and it has one line for each layer. The next drawing explains how to read a line.
+The table is made by the [torchinfo](https://github.com/TylerYep/torchinfo) library, and it has one line for each layer. torchinfo receives a **real picture** of the validation group and its true boxes, through its argument `input_data`. So the command needs the dataset, and every size in the table is one that this picture really takes. The first line of the answer gives the name of the picture.
+
+```
+   first validation picture with a character
+        |-- its ink view     [1, 1, 128, 128] --+
+        |                                       +--> torchinfo(input_data) --> table
+        `-- its true boxes   [7, 4] ------------+
+```
+
+*Figure 4. The data which makes the table.*
+
+The next drawing explains how to read a line.
 
 ```
   Layer (type (var_name))   Input Shape        Output Shape       Param #    Kernel Shape
-  └─Conv2d (0)              [1, 1, 256, 256]   [1, 8, 128, 128]   72         [3, 3]
+  └─Conv2d (0)              [1, 1, 128, 128]   [1, 8, 128, 128]   72         [3, 3]
        |                           |                  |            |            |
   the kind of layer           what goes in       what comes out   learned     the size of
   (a convolution)             1 picture,         1 picture,       numbers     the window
-                              1 grey map,        8 maps,          (parameters)
-                              256 x 256          128 x 128
+                              1 view (ink),      8 maps,          (parameters)
+                              128 x 128          128 x 128
 ```
 
-*Figure 3. How to read one line of the table of the layers.*
+*Figure 5. How to read one line of the table of the layers.*
 
-The lines are shifted to the right to show which layer is inside which part. In the lines of the classifier, `[128, 216]` means 128 boxes with 216 numbers for each box.
+The lines are shifted to the right to show which layer is inside which part. In the lines of the classifier, `[7, 216]` means 7 boxes with 216 numbers for each box, because this picture holds 7 characters.
 
-The table shows layers only. Two steps are not layers, so they have no line: the neck adds its views together, and the classifier reads 9 points in each box. At the bottom, the table gives 58,033 parameters and 22.67 million "mult-adds". Do not compare this last number with the limit of 50 million. It counts a multiplication and its addition as one operation, and it leaves out the cleaning. The command `complexity.py` gives the full count.
+The table shows layers only. Two steps are not layers, so they have no line: the neck adds together the maps of its stages, and the classifier reads 9 points in each box. At the bottom, the table gives 60,555 parameters and, for this picture, 19.49 million "mult-adds". Do not compare this last number with the limit of 50 million. It counts a multiplication and its addition as one operation, and it leaves out the cleaning. The command `complexity.py` gives the full count.
 
 With the model in mind, let us see what is new.
 
 ## 📣 News
 
+- `2026/12/23` The model now works on pictures of 128 x 128 pixels, with 62 outputs and up to 128 characters.
 - `2026/12/22` 🔥 We release the first version of the code.
   - It trains the model and checks it at the end of every epoch.
   - It saves a checkpoint at every epoch, deletes the old ones and keeps the best model.
@@ -144,13 +170,13 @@ The next section shows the model at work.
 
 <img src="docs/assets/demo.png" width="480" alt="Seven red boxes with names on two lines of black characters. Three characters of the first line have no box of their own."/>
 
-*Figure 4. A real answer of the model on a picture drawn by the computer.*
+*Figure 6. A real answer of the former model, at 256 x 256, on a picture drawn by the computer.*
 
 </div>
 
 Each yellow label gives a name and a **score**, which tells how sure the model is, from 0 to 1. The model found all four characters of the second line. On the first line it found only `A`, `B` and `2`, and the box of the `2` is too wide.
 
-This model learned for only 47 epochs, and only from number plates. It had never seen this kind of clean page, so your own model may answer differently.
+This former model learned for only 47 epochs, and only from number plates. It had never seen this kind of clean page. The new model of 128 x 128 is not trained yet, so your own model will answer differently.
 
 Now let us install the project on your computer.
 
@@ -200,7 +226,7 @@ The folder of the dataset must look like this.
 
 ```
   NumPR/
-  |-- data.yaml              The list of the 36 names.
+  |-- data.yaml              The list of the 36 names of the dataset.
   |-- train/                 Pictures to learn from (4965 files).
   |   |-- images/            plate_01.jpg, plate_02.jpg, ...
   |   `-- labels/            plate_01.txt, plate_02.txt, ...
@@ -209,7 +235,7 @@ The folder of the dataset must look like this.
       `-- labels/
 ```
 
-*Figure 5. Each picture has a text file with the same name.*
+*Figure 7. Each picture has a text file with the same name.*
 
 A **label** is the correct answer for one character. Each line of a text file is one label.
 
@@ -225,17 +251,19 @@ A **label** is the correct answer for one character. Each line of a text file is
    The last four numbers are shares of the picture, from 0 to 1.
 ```
 
-*Figure 6. How to read one line of a label file.*
+*Figure 8. How to read one line of a label file.*
 
 Then open [configs/numpr.yaml](configs/numpr.yaml) and write the places of your files. A path may start with `~`, which means your home folder.
 
 ```yaml
 data:
-  classes_file: ~/Datasets/NumPR/data.yaml
+  classes_file: configs/characters.yaml
   train_data: "~/Datasets/NumPR/train"
   test_data: "~/Datasets/NumPR/test"
   val_from_test: 0.5
 ```
+
+The file [configs/characters.yaml](configs/characters.yaml) lists the 62 characters that the model can name. A label gives the place of its character in this list, starting at 0. NumPR knows only the first 36 of them.
 
 > [!NOTE]
 > `train_data` and `test_data` each take exactly one folder. Both folders must number the classes in the same way.
@@ -250,7 +278,7 @@ There is no validation folder, so the code takes the validation pictures from th
                                            used at each epoch     used once, at the end
 ```
 
-*Figure 7. The three roles of the pictures. The numbers count the pictures which pass the filter below.*
+*Figure 9. The three roles of the pictures. The numbers count the pictures which pass the filter below.*
 
 Before the pictures take these roles, the program checks them. A **filter** leaves out the pictures which would teach the model something false. It runs at the start of the training, and at the start of the final test.
 
@@ -275,7 +303,7 @@ Before the pictures take these roles, the program checks them. A **filter** leav
               kept
 ```
 
-*Figure 8. The questions that the filter asks about each picture.*
+*Figure 10. The questions that the filter asks about each picture.*
 
 The answer is saved in a file named `cache.json`, one inside `train` and one inside `test`. A **cache** is a note of work which is already done. At the next start, the program reads this note instead of checking every picture again.
 
@@ -303,7 +331,7 @@ Let us make sure that everything works. The first command runs the automatic che
 .venv/bin/python src/complexity.py
 ```
 
-The first command should end with `182 passed` after one or two minutes. It draws its own small pictures, so it does not need the dataset. The second command needs the dataset, and it should show a total of 48.13 million operations.
+The first command should end with `272 passed` after a few minutes. It draws its own small pictures, so it does not need the dataset. The second command needs the dataset, and it should show a total of 48.07 million operations.
 
 Your project is ready, so let us use it.
 
@@ -317,40 +345,88 @@ The usual work has two commands. The training comes first, and the final test us
    validates.            best mAP so far.                final test.
 ```
 
-*Figure 9. From the training to the final test.*
+*Figure 11. From the training to the final test.*
 
 ### 👀 Check the Pictures First
 
-A model can only learn from what it receives. Each time a training or a final test starts, the program therefore draws a few pictures of each group, so that you can check them with your own eyes. It draws them at two moments.
+A model can only learn from what it receives. Each time a training or a final test starts, the program therefore draws a few pictures of each group, so that you can check them with your own eyes.
 
 ```
    picture file
         |
-   [ framing ]     The picture is resized to "input_size" pixels.
-        |          A training picture is also changed at random.
-        +----------------------------->  <group>_framed.png    grey pictures
+   [ framing ]     The picture is fitted into a square. A training picture
+        |          is also changed at random.
+        +----------------------------->  <group>_framed.png     grey, 128 x 128
         |
-   [ cleaning ]    A Gaussian filter, then the threshold.
-        |
-        +----------------------------->  <group>_ready.png     ink and paper only
+   [ cleaning ]    The grey picture is blurred, then a threshold keeps the ink.
+        |          The result has 128 x 128 pixels and one layer: [1, 1, 128, 128].
+        +----------------------------->  <group>_ready.png      ink and paper
         |
         v
    the network
 ```
 
-*Figure 10. The two moments at which the pictures are drawn.*
+*Figure 12. The pictures which are drawn at each start.*
 
-The training draws the `training` group and the `validation` group in `runs/numpr/samples/`. The final test draws the `test` group in `runs/numpr/test/samples/`. The two sheets of a group show the same pictures at the same places, so that you can compare them. The red boxes come from the labels.
+**Two more views** can be added with `data.preprocess.channels: [ink, contrast, edges]`. The **contrast** view compares each pixel with the mean and the spread of its area. The **edges** view shows where the grey changes quickly. The input then has three layers, and each view has its own sheet.
 
-Now open the `ready` sheet and ask yourself three questions.
+The next table shows why you may want them. It gives how much of the shape of a character each view keeps when the light changes. It was measured on the 180 validation pictures, and 100 % means that the shape did not change at all.
+
+| Change of the light | ink | contrast | edges |
+|---|:---:|:---:|:---:|
+| The picture is much darker. | 73 % | 100 % | 100 % |
+| The picture is very pale. | 43 % | 100 % | 99 % |
+| A strong shadow covers one side. | 89 % | 100 % | 99 % |
+| Dark and pale are swapped. | 85 % | 100 % | 100 % |
+
+This table measures the views, not the model. A gain in the answers of the model has not been measured.
+
+The training draws the `training` group and the `validation` group in `runs/numpr/samples/`. The final test draws the `test` group in `runs/numpr/test/samples/`. The sheets of a group show the same pictures at the same places, so that you can compare them. The red boxes come from the labels.
+
+Now open the sheets and ask yourself three questions.
 
 - **Can you still read each character?** If you cannot, the model will find it very hard too.
 - **Does each red box surround its character?** If it does not, the picture and its label no longer agree.
 - **Do the training characters have the same shape as the others?** A model learns the shapes that it sees.
 
-If a character is clear in the `framed` sheet but has vanished in the `ready` sheet, the cleaning is the cause. The threshold compares each pixel with the small area around it. The side of this area is `data.preprocess.window`, so it should be changed when `input_size` changes. The setting `data.sample_pictures` chooses the number of pictures, and 0 switches these drawings off.
+The setting `data.sample_pictures` chooses the number of pictures, and 0 switches these drawings off.
 
-Now that the pictures look right, let us train the model.
+Now that the pictures look right, let us see where the training starts from.
+
+### 🔁 Start from a Model Which Has Already Learned
+
+A new training does not have to start from random numbers. The setting `train.checkpoint.start_from` names a saved model, and the program reshapes it for the new format.
+
+```
+   runs/numpr_partial_v1/best.pt      a model which learned at 256 x 256
+                |
+                |  The first window is rewritten for 128 x 128 pixels.
+                |  The new names start silent.
+                |  The neurons which never fire receive new numbers.
+                v
+   the starting model                 mAP@0.5 = 0.809 before any learning
+                |
+                |  train.py
+                v
+   runs/numpr/best.pt                 replaced only by a better epoch
+```
+
+*Figure 13. How a training starts from a saved model.*
+
+The last step deserves a few words. A **neuron** is a small unit of the classifier. It "fires" when it gives a number above zero. In the former model, 51 of the 96 neurons never fired, so they cost operations, helped no answer and could not learn.
+
+```
+   before:   box --> [ old numbers ] --> always 0 -------------> names
+   after:    box --> [ new numbers ] --> fires on half ---( 0 )--> names
+                                         of the boxes       |
+                                                  not listened to yet
+```
+
+*Figure 14. A silent neuron is given a new start.*
+
+The answers do not change, because nothing listens to a new neuron at first. During the training, the model learns to use it.
+
+Before the first epoch, the program measures this starting model, writes the result in the log and saves it as `best.pt`. To start from random numbers instead, write `start_from: null`. In that case, a larger learning rate, such as 0.004, is more suitable.
 
 ### 🏋️ Training
 
@@ -377,7 +453,7 @@ At the end of every epoch, the program does the following work.
      +----------- next epoch <------ draw the curves
 ```
 
-*Figure 11. The work of one epoch. The settings ask for 100 epochs.*
+*Figure 15. The work of one epoch. The settings ask for 60 epochs.*
 
 All messages are written with Loguru. On the screen, each one starts with its level and the part of the code that writes it, such as `success [train]:`. Spaces follow the short levels, such as `info`, so that every `[` starts in the same column. The training also copies them to the file `train.log`, where each one starts with the date and the time.
 
@@ -421,7 +497,7 @@ speed             prepare    model   decode      fps
   validation       4.1 ms   5.0 ms   2.2 ms     88.2
 ```
 
-*Figure 12. What you see in the terminal. The **change** column compares with the epoch before.*
+*Figure 16. What you see in the terminal. The **change** column compares with the epoch before.*
 
 The names `heat`, `size`, `off` and `cls` are the four errors of the model: the centres, the sizes, the small corrections of position and the names. All four should become smaller as the training goes on.
 
@@ -469,7 +545,7 @@ On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 9
        `-- last.pt            The newest one, used to continue.
 ```
 
-*Figure 13. What a training writes. The folder of checkpoints takes about 5 MB.*
+*Figure 17. What a training writes. The folder of checkpoints takes about 5 MB.*
 
 A checkpoint is saved at every epoch. To save space, the program then deletes the oldest numbered files, which is called a **rotation**. The setting `train.checkpoint.keep` says how many stay, and `null` keeps them all. The files `last.pt` and `best.pt` are never deleted.
 
@@ -480,7 +556,7 @@ A checkpoint is saved at every epoch. To save space, the program then deletes th
    <---------- deleted ---------->   |   <------------------ kept ------------------>
 ```
 
-*Figure 14. The rotation of the checkpoints.*
+*Figure 18. The rotation of the checkpoints.*
 
 The results are drawn only when the model beats its best score, so the newest folder of `renders/` shows the model saved in `best.pt`.
 
@@ -493,7 +569,7 @@ The results are drawn only when the model beats its best score, so the newest fo
    renders/      epoch_001          epoch_003   <-- the same model as best.pt
 ```
 
-*Figure 15. When the results are drawn. These scores are invented to show the rule.*
+*Figure 19. When the results are drawn. These scores are invented to show the rule.*
 
 To watch the model learn, open the file `pictures.jpg` of these folders one after the other. It shows the same validation pictures every time. Green dashed boxes are the true ones, and red boxes are those that the model found. The line above each picture counts both. The setting `eval.epoch_pictures` chooses the number of pictures, and 0 switches all these drawings off. Each drawing adds about 2 seconds and 0.4 MB.
 
@@ -565,6 +641,7 @@ All the settings are in [configs/numpr.yaml](configs/numpr.yaml). Each part of t
      |-- augment                 how the training pictures are changed
      `-- filter                  which pictures are left out
    model                         the network
+     `-- classifier              its neurons and its dropout
    train                         the epochs, the seed and the processor
      |-- loader                  the batches and the helpers
      |-- optimizer               how the model is corrected
@@ -577,6 +654,8 @@ All the settings are in [configs/numpr.yaml](configs/numpr.yaml). Each part of t
 
 To change one of these values from the command line, join the names with dots, as in `--set train.optimizer.learning_rate=0.002`.
 
+The classifier has its own section, `model.classifier`. Its **dropout** switches off some neurons at random during the training, so that the model cannot rely on only a few of them. It has no effect when the model is tested. To try a stronger value, add `--set model.classifier.dropout=0.3` to the training command.
+
 Now that you know where to look, here are the settings that you will change most often.
 
 | Setting | Value | What it does |
@@ -584,20 +663,35 @@ Now that you know where to look, here are the settings that you will change most
 | `data.val_from_test` | 0.5 | It is the share of the test pictures used for validation. |
 | `data.sample_pictures` | 8 | It sets how many pictures of each group are drawn at the start. |
 | `data.filter.keep_empty` | `true` | When it is `false`, pictures with an empty label file are left out. |
-| `train.epochs` | 100 | It sets the number of epochs. |
-| `train.loader.batch_size` | 32 | It sets how many pictures are learned at the same time. |
+| `data.preprocess.input_size` | 128 | It is the side of the square that the model receives. |
+| `data.preprocess.detail` | 2 | The picture is cleaned at twice that side, then halved. |
+| `data.preprocess.window` | 47 | It is the side of the area around a pixel, in pixels of the cleaning. |
+| `data.preprocess.offset` | 0.04 | A pixel is ink when it is darker than its area by this amount. |
+| `data.preprocess.channels` | `[ink]` | It lists the views given to the model, one layer each. |
+| `model.stem_stride` | 1 | The first layer keeps every pixel with 1, and halves the picture with 2. |
+| `model.classifier.hidden` | 96 | It is the number of neurons of the classifier. |
+| `model.classifier.dropout` | 0.1 | It is the share of these neurons switched off at random while the model learns. |
+| `model.max_detections` | 128 | It is the largest number of characters found in one picture. |
+| `train.epochs` | 60 | It sets the number of epochs. |
+| `train.loader.batch_size` | 48 | It sets how many pictures are learned at the same time. |
 | `train.optimizer.learning_rate` | 0.001 | It sets the size of the learning steps. |
-| `train.optimizer.weight_decay` | 0.0005 | It gently keeps the numbers of the model small. |
+| `train.optimizer.weight_decay` | 0.02 | It gently keeps the numbers of the model small. |
 | `train.scheduler.warmup_epochs` | 3 | The learning rate rises during these first epochs. |
 | `train.ema.decay` | 0.998 | It sets how smooth the saved copy of the model is. |
-| `train.checkpoint.resume` | `false` | When it is `true`, the saved training is continued. Without a checkpoint, a new one starts. |
+| `train.checkpoint.resume` | `true` | The saved training is continued. Without a checkpoint, a new one starts. |
+| `train.checkpoint.start_from` | `runs/numpr_partial_v1/best.pt` | It names the saved model from which a new training starts. |
 | `train.checkpoint.keep` | 3 | It sets how many numbered checkpoints are kept. |
 | `train.checkpoint.best_metric` | `map50_95` | It chooses the score that names the best model. |
 | `train.threads` | 4 | It sets how many parts of the processor are used. |
-| `data.preprocess.threshold` | `true` | It keeps only ink and paper. |
 | `eval.score_threshold` | 0.3 | Boxes with a lower score are not counted or drawn. |
 | `eval.epoch_pictures` | 12 | It sets how many validation pictures are drawn for a new best model. |
 | `output.folder` | `runs/numpr` | It says where the results are written. |
+
+A lighter format is also possible. It reads pictures of 160 x 160 pixels, halves them in the first layer and needs only 26.5 million operations. Before any learning, its mAP@0.5 is 0.756. The next command trains it in its own folder.
+
+```bash
+.venv/bin/python src/train.py --config configs/numpr.yaml --set data.preprocess.input_size=160 --set model.stem_stride=2 --set data.preprocess.window=63 --set output.folder=runs/numpr_160
+```
 
 ### 📝 Python API
 
@@ -617,7 +711,7 @@ from PIL import Image
 from checkpoint import load_file
 from decode import detect
 from model import build_model, fuse_model
-from preprocess import prepare_picture, read_grey
+from preprocess import cleaning_size, prepare_picture, read_grey
 
 # The saved file holds the learned numbers and the settings of the training.
 state = load_file("runs/numpr/best.pt")
@@ -634,10 +728,11 @@ picture = "my_picture.jpg"
 size = config["data"]["preprocess"]["input_size"]
 
 # The picture is cleaned in the same way as during the training.
-ink = prepare_picture(read_grey(picture, size), config["data"]["preprocess"])
-ink = torch.from_numpy(ink)[None, None]
+settings = config["data"]["preprocess"]
+views = prepare_picture(read_grey(picture, cleaning_size(settings)), settings)
+views = torch.from_numpy(views)[None]
 with torch.no_grad():
-    outputs = model(ink)
+    outputs = model(views)
 found = detect(model, outputs, config)[0]
 
 # The boxes are given inside the small square, so we bring them back to the picture.
@@ -649,7 +744,7 @@ for box, score, label in zip(found["boxes"], found["scores"], found["labels"]):
         logger.info(f"{name} {score:.2f} {left} {top} {right} {bottom}")
 ```
 
-The program writes one message for each character. It gives the name, the score and then the left, top, right and bottom edges of the box, in pixels. For the picture of Figure 4, the first message ends with the following text.
+The program writes one message for each character. It gives the name, the score and then the left, top, right and bottom edges of the box, in pixels. For the picture of Figure 6, the first message of the former model ended with the following text.
 
 ```
 B 0.74 270 261 359 369
@@ -664,6 +759,7 @@ Now that you can use the model, here is where each part of the code lives.
 ```
   digic/
   |-- configs/numpr.yaml     All the settings of the experiment.
+  |-- configs/characters.yaml   The 62 names that the model can give.
   |-- src/
   |   |-- train.py           Start here. It trains the model.
   |   |-- evaluate.py        It runs the final test.
@@ -683,6 +779,7 @@ Now that you can use the model, here is where each part of the code lives.
   |   |-- decode.py          It turns the outputs into named boxes.
   |   |-- metrics.py         It computes precision, recall and mAP.
   |   |-- checkpoint.py      It saves and reloads the training.
+  |   |-- transfer.py        It starts a new training from a saved model.
   |   |-- history.py         It writes the history files.
   |   |-- progress.py        It shows the progress bars and the tables.
   |   |-- speed.py           It counts the pictures processed each second.
@@ -694,10 +791,10 @@ Now that you can use the model, here is where each part of the code lives.
   `-- commands.md            The rules for writing code.
 ```
 
-*Figure 16. The main files and their jobs.*
+*Figure 20. The main files and their jobs.*
 
 > [!NOTE]
-> The request of the project is in [docs/context.md](docs/context.md), and [docs/specs.md](docs/specs.md) was written before the code. The code differs from that plan in four ways. It has a fourth stage for large characters, it knows 36 classes instead of 62, it reads each point from four neighbouring cells, and it removes boxes that cover each other.
+> The request of the project is in [docs/context.md](docs/context.md), and [docs/specs.md](docs/specs.md) was written before the code. The code differs from that plan in three ways. It has a fourth stage for large characters, it reads each point from four neighbouring cells, and it removes boxes that cover each other. It has 62 outputs as planned, but only 36 of them can be learned from NumPR.
 
 The next section tells how good the model is today.
 
@@ -713,7 +810,7 @@ First, let us understand the scores with a small example. Imagine a picture with
                "Did it miss anything?"
 ```
 
-*Figure 17. Precision and recall look at two different kinds of mistake.*
+*Figure 21. Precision and recall look at two different kinds of mistake.*
 
 - The **F1** score joins precision and recall into one number.
 - The **mAP** is the average quality over all the classes, for all possible score limits.
@@ -721,17 +818,22 @@ First, let us understand the scores with a small example. Imagine a picture with
 
 All these scores go from 0 to 1, and higher is better.
 
-**Table 1: Validation after 47 of 100 epochs**, on 494 pictures that the model did not learn from. These scores were measured before a change: the validation then used pictures of the training folder, so you cannot compare new scores with them.
+**Table 1: Validation on the test folder, on 180 pictures.** The new model has not learned anything new yet: it uses the numbers of the former one.
 
-| Model | Precision↑ | Recall↑ | F1↑ | mAP@0.5↑ | mAP@0.5:0.95↑ |
-|---|:---:|:---:|:---:|:---:|:---:|
-| **digic** (58,033 parameters) | 0.959 | 0.889 | 0.923 | 0.836 | 0.503 |
+| Model | Size of the picture | Operations | Precision↑ | Recall↑ | mAP@0.5↑ | mAP@0.5:0.95↑ |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|
+| The former model (`numpr_partial_v1`) | 256 | 48.13 million | 0.960 | 0.863 | 0.794 | 0.477 |
+| **digic**, starting model | 128 | 48.07 million | 0.963 | 0.870 | **0.809** | **0.481** |
+
+The settings of the cleaning were chosen with these pictures, so the figures may be a little too good. The final test will tell.
+
+The graph below shows how the former model learned. It was validated on 494 pictures of the training folder, so its figures cannot be compared with Table 1.
 
 <div align="center">
 
 <img src="docs/assets/validation_scores.png" width="900" alt="Two graphs in which the validation scores rise quickly and then more slowly until epoch 47."/>
 
-*Figure 18. The scores were still rising slowly when this training stopped.*
+*Figure 22. The scores were still rising slowly when this training stopped.*
 
 </div>
 
@@ -744,14 +846,16 @@ Quality is one side of the story, and speed is the other.
 
 **Inference** means using a trained model. These times were measured on an Intel Core i5-1035G1 processor, using one thread, on a drawn picture of 640 x 480 pixels. Each number is the middle value of 100 runs.
 
-| Step | Time (milliseconds) |
-|---|:---:|
-| Reading and cleaning the picture | 4.7 |
-| Finding the centres and the sizes | 4.0 |
-| Naming each box and removing extra boxes | 1.6 |
-| **Total** | **10.5** |
+| Step | The former model, 256 x 256 | digic, 128 x 128 |
+|---|:---:|:---:|
+| Reading and cleaning the picture | 3.7 ms | 3.7 ms |
+| Finding the centres | 3.8 ms | 4.7 ms |
+| Sizing and naming each box, then removing extra boxes | 1.6 ms | 1.7 ms |
+| **Total** | **9.5 ms** | **10.3 ms** |
 
-This is about 95 pictures per second. The total was measured as a whole, so it differs a little from the sum of the three steps. The time to start Python and to load the model is not counted. Four threads gave the same total as one, and a very large photo takes longer to read.
+digic reads about 97 pictures per second. It is **a little slower** than the former model. With the two other views, the total rises to 11.8 ms.
+
+The time to start Python and to load the model is not counted. Four threads were not faster than one, and a very large photo takes longer to read.
 
 Do not compare this figure with the fps of the training and of the validation. Those are measured on your computer while it works, with groups of 32 pictures and several threads, so they are not the speed for one picture on the final machine.
 
@@ -760,7 +864,8 @@ Fast as it is, the model has limits that you should know.
 ## ⚠️ Known Limits
 
 - **Handwriting is not tested.** The model learned only from number plates.
-- **There are no small letters.** The dataset has only digits and capital letters.
+- **One picture gives at most 128 characters.**
+- **The small letters are not learned.** The model has 62 outputs, but NumPR has no small letter, so 26 outputs stay silent.
 - **Two letters are not measured.** The test pictures have no box for `I` or `Q`.
 - **The validation and the final test are small.** Each has 180 pictures, so their scores move more easily.
 - **The test score may be a little too good.** Some test pictures were looked at when the changes to the training pictures were chosen.

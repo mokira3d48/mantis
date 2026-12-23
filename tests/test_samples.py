@@ -9,6 +9,7 @@ import torch
 
 from config import load_config
 from dataset import CharDataset
+from preprocess import cleaning_size
 from samples import describe_boxes, draw_samples, draw_square, take_samples
 
 
@@ -26,9 +27,10 @@ def test_the_drawn_ink_is_what_the_loader_gives(toy_config_file: Path, toy_root:
     samples: list = take_samples(dataset, 3)
     given: dict = dataset[8]
 
-    name, grey, ink, boxes, _ = samples[1]
-    assert name == "picture_08.png" and grey.shape == ink.shape == (128, 128)
-    assert np.array_equal(ink, given["image"][0].numpy())
+    name, grey, views, boxes, _ = samples[1]
+    assert name == "picture_08.png" and views.shape[1:] == (128, 128)
+    assert grey.shape == (cleaning_size(dataset.settings),) * 2
+    assert np.array_equal(views, given["image"].numpy())
     assert np.array_equal(boxes, given["boxes"].numpy())
 
 
@@ -55,15 +57,17 @@ def test_a_square_shows_one_box_for_each_character() -> None:
 
 
 @pytest.mark.parametrize("training", [False, True])
-def test_two_sheets_are_written(toy_config_file: Path, toy_root: Path, tmp_path: Path,
+def test_the_sheets_are_written(toy_config_file: Path, toy_root: Path, tmp_path: Path,
                                 training: bool) -> None:
-    """Each group gives one sheet before the cleaning and one after it."""
-    config: dict = load_config(str(toy_config_file))
-    dataset: CharDataset = toy_dataset(toy_config_file, toy_root, training)
+    """Each group gives one sheet before the cleaning and one for each view."""
+    config: dict = load_config(str(toy_config_file),
+                               ("data.preprocess.channels=[ink, contrast, edges]",))
+    paths: list = sorted((toy_root / "train" / "images").glob("*.png"))
+    dataset: CharDataset = CharDataset(paths, config, training)
 
     draw_samples(dataset, config, tmp_path / "samples", "some")
     assert sorted(path.name for path in (tmp_path / "samples").iterdir()) == [
-        "some_framed.png", "some_ready.png"]
+        "some_contrast.png", "some_edges.png", "some_framed.png", "some_ready.png"]
 
 
 def test_the_sheets_can_be_switched_off(toy_config_file: Path, toy_root: Path,

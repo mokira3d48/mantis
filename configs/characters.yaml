@@ -1,0 +1,7 @@
+# The 62 characters which the model can name, one output for each: the digits,
+# the capital letters and the small letters. The labels of a dataset give the
+# place of a name in this list, starting at 0. So a dataset may know only the
+# first names, as NumPR does with its 36 digits and capital letters.
+names: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+        'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+        'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z']

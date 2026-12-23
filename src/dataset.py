@@ -20,7 +20,8 @@ from augment import (change_light, clip_boxes, lose_details, random_matrix,
                      transform_boxes, warp_image)
 from filtering import filter_folder
 from labels import label_path, read_label
-from preprocess import extract_ink, prepare_picture, read_grey
+from preprocess import (cleaning_size, extract_ink, prepare_picture, read_grey, shrink,
+                        stack_views)
 
 
 def source_name(path: Path) -> str:
@@ -79,7 +80,7 @@ class CharDataset(Dataset):
         self.paths = list(paths)
         self.training = training
         self.settings = config["data"]["preprocess"]
-        self.augment = {**config["data"]["augment"], "size": self.settings["input_size"]}
+        self.augment = {**config["data"]["augment"], "size": cleaning_size(self.settings)}
         self.labels = [read_label(label_path(path)) for path in self.paths]
 
     def __len__(self) -> int:
@@ -92,23 +93,25 @@ class CharDataset(Dataset):
         "seconds" is the time used to read and clean this picture.
         """
         start: float = time.perf_counter()
-        _, ink, boxes, classes = self.read_stages(index)
+        _, views, boxes, classes = self.read_stages(index)
 
-        return {"image": torch.from_numpy(ink)[None], "boxes": torch.from_numpy(boxes),
+        return {"image": torch.from_numpy(views), "boxes": torch.from_numpy(boxes),
                 "labels": torch.from_numpy(classes), "path": str(self.paths[index]),
                 "seconds": time.perf_counter() - start}
 
     def read_stages(self, index: int) -> tuple:
         """Give the two stages of one picture, with its boxes and its classes.
 
-            file --> [framing] --> grey picture --> [cleaning] --> ink for the network
+            file --> [framing] --> grey picture --> [cleaning] --> views for the network
 
-        The result is (grey picture, ink, boxes, classes). A training picture is
-        changed at random during the framing, and its grey picture fills the whole
-        square. Another grey picture is only resized, so one of its sides can be
-        shorter than the square. The ink is always a full square.
+        The result is (grey picture, views, boxes, classes). The grey picture has the
+        size of the cleaning, which is "detail" times the size of the model. A
+        training picture is changed at random during the framing, and its grey
+        picture fills the whole square. Another grey picture is only resized, so one
+        of its sides can be shorter than the square. The views are full squares of
+        the size of the model, and the boxes are given in their pixels.
         """
-        image: Image.Image = read_grey(self.paths[index], self.settings["input_size"])
+        image: Image.Image = read_grey(self.paths[index], cleaning_size(self.settings))
         label: np.ndarray = self.labels[index]
         boxes: np.ndarray = label[:, 1:] * np.array(image.size * 2, dtype=np.float32)
         classes: np.ndarray = label[:, 0].astype(np.int64)
@@ -117,6 +120,7 @@ class CharDataset(Dataset):
         if self.training:
             return self.changed_sample(image, boxes, classes)
         grey = np.asarray(image, dtype=np.float32) / 255.0
+        boxes = boxes / self.settings.get("detail", 1)
         return grey, prepare_picture(image, self.settings), boxes, classes
 
     def changed_sample(self, image: Image.Image, boxes: np.ndarray, classes: np.ndarray) -> tuple:
@@ -126,16 +130,19 @@ class CharDataset(Dataset):
         """
         # The seed comes from PyTorch, so each worker and each epoch differ.
         rng: np.random.Generator = np.random.default_rng(int(torch.randint(2**31, (1,))))
-        size: int = self.settings["input_size"]
+        size: int = cleaning_size(self.settings)
+        detail: int = self.settings.get("detail", 1)
         matrix: np.ndarray = random_matrix(rng, self.augment, *image.size)
         grey: np.ndarray = warp_image(image, matrix, size, int(rng.integers(0, 256)))
         inside: np.ndarray = warp_image(Image.new("L", image.size, 255), matrix, size, 0)
         lit: np.ndarray = change_light(lose_details(grey, rng, self.augment), rng, self.augment)
-        ink: np.ndarray = extract_ink(lit, self.settings)
-        moved, keep = clip_boxes(transform_boxes(boxes, matrix), size)
+        paper: np.ndarray = (inside > 0.5).astype(np.float32)
+        ink: np.ndarray = shrink(extract_ink(lit, self.settings) * paper, detail)
+        moved, keep = clip_boxes(transform_boxes(boxes, matrix) / detail,
+                                 self.settings["input_size"])
 
         # Everything outside the moved picture is paper, as during the tests.
-        return lit, ink * (inside > 0.5), moved[keep], classes[keep]
+        return lit, stack_views(lit, paper, ink, self.settings), moved[keep], classes[keep]
 
 
 def collate(samples: list) -> dict:

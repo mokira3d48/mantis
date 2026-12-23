@@ -26,13 +26,14 @@ def find_peaks(heat: torch.Tensor, count: int) -> tuple:
     return scores, torch.stack([order % width, order // width], dim=1)
 
 
-def boxes_at(outputs: dict, index: int, cells: torch.Tensor) -> torch.Tensor:
+def boxes_at(model: torch.nn.Module, outputs: dict, index: int, cells: torch.Tensor,
+             stride: int = STRIDE) -> torch.Tensor:
     """Build the boxes of one picture from its chosen cells."""
-    columns: torch.Tensor = cells[:, 0]
-    lines: torch.Tensor = cells[:, 1]
-    centres: torch.Tensor = (cells + outputs["offset"][index][:, lines, columns].T) * STRIDE
+    rows: torch.Tensor = cells.new_full((len(cells),), index)
+    sizes, offsets = model.read_boxes(outputs["local"], rows, cells)
+    centres: torch.Tensor = (cells + offsets) * stride
     # The limit avoids huge numbers before the model is trained.
-    sizes: torch.Tensor = outputs["size"][index][:, lines, columns].T.clamp(max=7).exp() * STRIDE
+    sizes = sizes.clamp(max=7).exp() * stride
 
     return torch.cat([centres - sizes / 2, centres + sizes / 2], dim=1)
 
@@ -47,7 +48,8 @@ def decode_picture(model: torch.nn.Module, outputs: dict, index: int, config: di
     scores, cells = find_peaks(outputs["heat"][index, 0].sigmoid(),
                                config["model"]["max_detections"])
     keep: torch.Tensor = scores >= config["eval"]["score_minimum"]
-    boxes: torch.Tensor = boxes_at(outputs, index, cells[keep]).clamp(0, size)
+    stride: int = size // outputs["heat"].shape[-1]
+    boxes: torch.Tensor = boxes_at(model, outputs, index, cells[keep], stride).clamp(0, size)
     logits: torch.Tensor = clock.measure(
         "model", model.classify, outputs["features"][index : index + 1], [boxes])
     best, labels = logits.softmax(dim=1).max(dim=1)

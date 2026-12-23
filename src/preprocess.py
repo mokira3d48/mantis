@@ -4,11 +4,24 @@
                                                                        |
                                   a square of ink (1) and paper (0) <--+
 
+With "detail" set to 2, the picture is cleaned at twice the size of the model,
+then each group of 2 x 2 pixels becomes their mean. A thin stroke survives as a
+pale value, instead of being lost or broken.
+
+The network can receive up to three views of the same picture:
+
+    "ink"       the threshold above: simple, but a faint stroke can be lost
+    "contrast"  each pixel compared with its area: shadows and faint ink disappear
+    "edges"     how fast the contrast changes: the same for dark or pale writing
+
 The same steps are used for training, for tests and on the final machine.
 """
 
 import numpy as np
 from PIL import Image
+
+# This small amount stops a flat area, which only holds noise, from being enlarged.
+CONTRAST_FLOOR = 0.03
 
 
 def fit_size(width: int, height: int, size: int) -> tuple:
@@ -84,8 +97,89 @@ def pad_to_square(ink: np.ndarray, size: int, fill: float = 0.0) -> np.ndarray:
     return canvas
 
 
-def prepare_picture(image: Image.Image, settings: dict) -> np.ndarray:
-    """Apply all the steps to a grey picture that already fits the square."""
-    grey: np.ndarray = np.asarray(image, dtype=np.float32) / 255.0
+def cleaning_size(settings: dict) -> int:
+    """Give the side of the square in which the picture is cleaned."""
+    return settings["input_size"] * settings.get("detail", 1)
 
-    return pad_to_square(extract_ink(grey, settings), settings["input_size"])
+
+def shrink(values: np.ndarray, detail: int) -> np.ndarray:
+    """Give one value for each block of "detail" x "detail" pixels: their mean.
+
+    Both sides of "values" must be multiples of "detail".
+    """
+    if detail == 1:
+        return values
+    # Adding the shifted grids of pixels is much faster than a mean of blocks.
+    return sum(values[line::detail, column::detail]
+               for line in range(detail) for column in range(detail)) / detail**2
+
+
+def local_contrast(grey: np.ndarray, window: int) -> np.ndarray:
+    """Compare each pixel with the mean and the spread of its square window.
+
+    The result is between -1 and 1: 0 is like the area around, a negative value
+    is darker. Making the whole picture darker, paler or less contrasted hardly
+    changes it, so it keeps the shapes under any light.
+    """
+    mean: np.ndarray = box_mean(grey, window)
+    spread: np.ndarray = np.sqrt(np.maximum(box_mean(grey * grey, window) - mean * mean, 0.0))
+
+    return np.clip((grey - mean) / (3 * (spread + CONTRAST_FLOOR)), -1.0, 1.0)
+
+
+def edge_strength(values: np.ndarray) -> np.ndarray:
+    """Give the strength of the edges, between 0 and 1 (the Sobel filter).
+
+        -1  0  1          -1 -2 -1
+        -2  0  2   and     0  0  0    measure the slope across and down
+        -1  0  1           1  2  1
+    """
+    padded: np.ndarray = np.pad(values, 1, mode="edge")
+    smooth_down: np.ndarray = padded[:-2] + 2 * padded[1:-1] + padded[2:]
+    smooth_across: np.ndarray = padded[:, :-2] + 2 * padded[:, 1:-1] + padded[:, 2:]
+    across: np.ndarray = smooth_down[:, 2:] - smooth_down[:, :-2]
+    down: np.ndarray = smooth_across[2:] - smooth_across[:-2]
+
+    return np.minimum(np.sqrt(across * across + down * down) / 4, 1.0)
+
+
+def stack_views(grey: np.ndarray, inside: np.ndarray, ink: np.ndarray,
+                settings: dict) -> np.ndarray:
+    """Gather the views of one picture which enter the network.
+
+    "grey" holds the grey values at the cleaning size, from the top left of the
+    square, with sides which are multiples of "detail". "inside" has the same
+    shape and is 1 where the picture is. "ink" already has the size of the model.
+    The result has one layer for each name of "settings['channels']", and paper
+    or 0 outside the picture.
+    """
+    detail: int = settings.get("detail", 1)
+    size: int = settings["input_size"]
+    names: list = settings.get("channels", ["ink"])
+    views: dict = {"ink": ink}
+    contrast: np.ndarray = np.empty(0)
+    mask: np.ndarray = np.empty(0)
+
+    if set(names) - {"ink"}:
+        contrast = local_contrast(shrink(grey, detail), settings["window"] // detail | 1)
+        mask = shrink(inside, detail) > 0.5
+        views.update(contrast=pad_to_square(contrast * mask, size),
+                     edges=pad_to_square(edge_strength(contrast) * mask, size))
+    return np.stack([views[name] for name in names]).astype(np.float32)
+
+
+def prepare_picture(image: Image.Image, settings: dict) -> np.ndarray:
+    """Apply all the steps to a grey picture that already fits the cleaning square.
+
+    The picture comes from "read_grey(path, cleaning_size(settings))". The result
+    has one square of "input_size" pixels for each view, ready for the model.
+    """
+    grey: np.ndarray = np.asarray(image, dtype=np.float32) / 255.0
+    detail: int = settings.get("detail", 1)
+    ink: np.ndarray = pad_to_square(extract_ink(grey, settings), cleaning_size(settings))
+    # The few pixels which make each side a multiple of "detail".
+    extra: list = [(0, -side % detail) for side in grey.shape]
+
+    # The last grey pixels are repeated there, so the edge of the picture is quiet.
+    return stack_views(np.pad(grey, extra, mode="edge"), np.pad(np.ones_like(grey), extra),
+                       shrink(ink, detail), settings)

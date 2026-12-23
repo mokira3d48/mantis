@@ -2,16 +2,19 @@
 
     python src/architecture.py --config configs/numpr.yaml
 
-    picture --> forward (where are the characters?) --> classify (which ones?)
-                \\________________ one single table by torchinfo ______________/
+    picture of the data --> forward (where?) --> classify (which ones?)
+    its true boxes -------------------------------^
+                            \\______ one single table by torchinfo ______/
 
-torchinfo only follows the "forward" method of a module, but the characters are
-named by "classify". "WholeDetector" chains the two, so that no layer is missing.
+torchinfo receives the picture and its boxes as "input_data", so every size in
+the table is a real one. torchinfo only follows the "forward" method of a module, but the characters are
+named by "classify". "MantisDetector" chains the two, so that no layer is missing.
 Steps which are not layers (enlarging and adding in the neck, reading nine
 points in each box) have no line in the table.
 """
 
 import argparse
+from pathlib import Path
 
 import torch
 from loguru import logger
@@ -20,6 +23,7 @@ from torchinfo import summary
 
 from config import load_config
 from console import use_loguru
+from dataset import CharDataset, split_test_set
 from model import CharNet, build_model
 
 COLUMNS = ("input_size", "output_size", "num_params", "kernel_size")
@@ -27,41 +31,47 @@ COLUMNS = ("input_size", "output_size", "num_params", "kernel_size")
 DEPTH = 10
 
 
-class WholeDetector(nn.Module):
+class MantisDetector(nn.Module):
     """Chain the two steps of the detector, so that torchinfo sees all of it."""
 
-    def __init__(self, char_net: CharNet, characters: int) -> None:
-        """Keep the detector and the number of boxes that it will name."""
+    def __init__(self, char_net: CharNet) -> None:
+        """Keep the detector."""
         super().__init__()
         self.char_net = char_net
-        self.characters = characters
 
-    def forward(self, images: torch.Tensor) -> torch.Tensor:
-        """Study one picture, then name as many boxes as the settings allow.
-
-        The boxes are made up, because only the shapes matter for the table.
-        """
+    def forward(self, images: torch.Tensor, boxes: torch.Tensor) -> torch.Tensor:
+        """Study one picture, then name the characters of its boxes."""
         features: torch.Tensor = self.char_net(images)["features"]
-        box: torch.Tensor = images.new_tensor([[8.0, 8.0, 40.0, 40.0]])
 
-        return self.char_net.classify(features, [box.repeat(self.characters, 1)])
+        return self.char_net.classify(features, [boxes])
 
 
-def describe_model(model: CharNet, config: dict) -> str:
-    """Give the table of all the layers of the model, for one picture.
+def real_sample(dataset: CharDataset) -> dict:
+    """Give the first picture of the dataset which holds a character."""
+    place: int = next((index for index, label in enumerate(dataset.labels) if len(label)), 0)
 
-    The model is not changed: torchinfo runs it in evaluation mode, on an empty
-    picture, and then gives it back its former mode.
+    return dataset[place]
+
+
+def describe_model(model: CharNet, sample: dict) -> str:
+    """Give the table of all the layers of the model, for one picture of the data.
+
+    "sample" is one element of a "CharDataset". torchinfo receives its views and
+    its true boxes as "input_data". The model is not changed: torchinfo runs it
+    in evaluation mode, and then gives it back its former mode.
     """
-    size: int = config["data"]["preprocess"]["input_size"]
-    whole: WholeDetector = WholeDetector(model, config["model"]["max_detections"])
+    whole: MantisDetector = MantisDetector(model)
+    data: list = [sample["image"][None], sample["boxes"]]
+    table: str = ""
 
     # The new wrapper takes the mode of the model, so that this mode comes back.
     whole.train(model.training)
-    return str(summary(
-        whole, input_data=torch.zeros(1, 1, size, size), depth=DEPTH, col_names=COLUMNS,
+    table = str(summary(
+        whole, input_data=data, depth=DEPTH, col_names=COLUMNS,
         col_width=18, row_settings=("var_names",), device="cpu", verbose=0,
     ))
+    return (f"The table is measured on the picture {Path(sample['path']).name}, "
+            f"which holds {len(sample['boxes'])} characters.\n{table}")
 
 
 def main() -> None:
@@ -69,11 +79,13 @@ def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     arguments: argparse.Namespace = argparse.Namespace()
     config: dict = {}
+    sample: dict = {}
 
     parser.add_argument("--config", default="configs/numpr.yaml", help="The settings file.")
     arguments = parser.parse_args()
     config = load_config(arguments.config)
-    logger.info(f"The layers of the model follow.\n{describe_model(build_model(config), config)}")
+    sample = real_sample(CharDataset(split_test_set(config["data"])[1], config, False))
+    logger.info(f"The layers of the model follow.\n{describe_model(build_model(config), sample)}")
 
 
 if __name__ == "__main__":

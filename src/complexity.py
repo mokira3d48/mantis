@@ -17,13 +17,20 @@ from loguru import logger
 
 from config import load_config
 from console import use_loguru
-from model import POINT_STEPS, build_model, fuse_model
+from model import POINT_STEPS, build_model, classifier_settings, fuse_model
+from preprocess import cleaning_size
 
 LIMIT = 50_000_000
 # Per pixel: resizing (8), grey levels (5), blur (10) and threshold (20).
 PREPARATION_PER_PIXEL = 43
+# Per pixel of the model: two running sums, the mean, the spread and the division.
+CONTRAST_PER_PIXEL = 20
+# Per pixel of the model: the two slopes of the Sobel filter and their length.
+EDGES_PER_PIXEL = 19
 # Reading one value between four cells needs 4 multiplications and 3 additions.
 SAMPLING_PER_VALUE = 7
+# A box needs two sizes and two corrections, read in the cell of its centre.
+BOX_VALUES = 4
 
 
 def layer_macs(layer: torch.nn.Module, output: torch.Tensor) -> int:
@@ -59,7 +66,7 @@ def count_network(config: dict) -> dict:
     boxes: torch.Tensor = torch.tensor([[8.0, 8.0, 40.0, 40.0]]).repeat(characters, 1)
 
     watch_layers(model, totals)
-    model.classify(model(torch.zeros(1, 1, size, size))["features"], [boxes])
+    model.classify(model(torch.zeros(1, model.views, size, size))["features"], [boxes])
     return totals
 
 
@@ -68,19 +75,58 @@ def other_operations(config: dict) -> int:
     size: int = config["data"]["preprocess"]["input_size"]
     width: int = config["model"]["neck_channels"]
     stages: int = len(config["model"]["blocks"])
-    # The neck adds one view at every stage but the last one, from 1/4 of the size.
-    additions: int = sum(width * (size // 4 // 2**level) ** 2 for level in range(stages - 1))
+    classifier: dict = classifier_settings(config["model"])
+    # The first stage halves the size which the first layer gives.
+    side: int = size // config["model"].get("stem_stride", 2) // 2
+    # The neck adds one view at every stage but the last one.
+    additions: int = sum(width * (side // 2**level) ** 2 for level in range(stages - 1))
     points: int = len(POINT_STEPS) ** 2 * width * config["model"]["max_detections"]
 
+    if len(config["data"]["preprocess"].get("channels", ["ink"])) > 1:
+        # The maps of the other views are added to those of the first one.
+        additions += config["model"]["channels"][0] * (size // config["model"].get("stem_stride", 2)) ** 2
+    if classifier["leak"] > 0:
+        # A silent neuron of the classifier multiplies its number by the leak.
+        additions += classifier["hidden"] * config["model"]["max_detections"]
     return additions + points * SAMPLING_PER_VALUE
+
+
+def box_operations(config: dict) -> int:
+    """Count the sizes and corrections, read only at the cells of the characters."""
+    model: dict = config["model"]
+
+    return 2 * BOX_VALUES * model["neck_channels"] * model["max_detections"]
+
+
+def cleaning_operations(settings: dict) -> int:
+    """Count the operations of the cleaning, and of the reduction which follows it."""
+    size: int = cleaning_size(settings)
+    reduction: int = size * size if settings.get("detail", 1) > 1 else 0
+
+    return PREPARATION_PER_PIXEL * size * size + reduction
+
+
+def view_operations(settings: dict) -> int:
+    """Count the operations of the views which are added to the ink."""
+    pixels: int = settings["input_size"] ** 2
+    names: set = set(settings.get("channels", ["ink"]))
+    total: int = 0
+
+    if names - {"ink"}:
+        # The grey picture is reduced, then its local contrast is computed.
+        total = cleaning_size(settings) ** 2 + CONTRAST_PER_PIXEL * pixels
+    if "edges" in names:
+        total += EDGES_PER_PIXEL * pixels
+    return total
 
 
 def count_operations(config: dict) -> dict:
     """Give the operations of each part and their total, for one picture."""
-    size: int = config["data"]["preprocess"]["input_size"]
-    report: dict = {"cleaning": PREPARATION_PER_PIXEL * size * size}
+    report: dict = {"cleaning": cleaning_operations(config["data"]["preprocess"]),
+                    "views": view_operations(config["data"]["preprocess"])}
 
     report.update({name: 2 * macs for name, macs in count_network(config).items()})
+    report["box_head"] += box_operations(config)
     report["additions and point reading"] = other_operations(config)
     report["total"] = sum(report.values())
     return report

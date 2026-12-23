@@ -13,22 +13,23 @@ import torch.nn.functional as F
 from model import STRIDE
 
 
-def encode_boxes(boxes: torch.Tensor, side: int) -> tuple:
+def encode_boxes(boxes: torch.Tensor, side: int, stride: int = STRIDE) -> tuple:
     """Turn boxes into map cells, position corrections and logarithms of sizes."""
-    centres: torch.Tensor = (boxes[:, :2] + boxes[:, 2:]) / 2 / STRIDE
+    centres: torch.Tensor = (boxes[:, :2] + boxes[:, 2:]) / 2 / stride
     cells: torch.Tensor = centres.long().clamp(0, side - 1)
-    sizes: torch.Tensor = ((boxes[:, 2:] - boxes[:, :2]) / STRIDE).clamp(min=0.25)
+    sizes: torch.Tensor = ((boxes[:, 2:] - boxes[:, :2]) / stride).clamp(min=0.25)
 
     return cells, centres - cells, sizes.log()
 
 
-def heat_target(cells: torch.Tensor, boxes: torch.Tensor, side: int) -> torch.Tensor:
+def heat_target(cells: torch.Tensor, boxes: torch.Tensor, side: int,
+                stride: int = STRIDE) -> torch.Tensor:
     """Draw a soft spot around the centre of every character.
 
     The spot is worth 1 at the centre and fades with the distance. A larger
     character receives a larger spot.
     """
-    spreads: torch.Tensor = ((boxes[:, 2:] - boxes[:, :2]) / STRIDE / 6).clamp(min=0.8)
+    spreads: torch.Tensor = ((boxes[:, 2:] - boxes[:, :2]) / stride / 6).clamp(min=0.8)
     axis: torch.Tensor = torch.arange(side, dtype=torch.float32, device=boxes.device)
     across: torch.Tensor = ((axis - cells[:, 0:1]) / spreads[:, 0:1]) ** 2
     down: torch.Tensor = ((axis - cells[:, 1:2]) / spreads[:, 1:2]) ** 2
@@ -38,11 +39,11 @@ def heat_target(cells: torch.Tensor, boxes: torch.Tensor, side: int) -> torch.Te
     return torch.exp(-(across[:, None, :] + down[:, :, None]) / 2).amax(dim=0)
 
 
-def build_targets(boxes: list, side: int) -> dict:
+def build_targets(boxes: list, side: int, stride: int = STRIDE) -> dict:
     """Prepare what the maps of a whole batch should show."""
-    encoded: list = [encode_boxes(picture, side) for picture in boxes]
+    encoded: list = [encode_boxes(picture, side, stride) for picture in boxes]
     heat: torch.Tensor = torch.stack(
-        [heat_target(item[0], picture, side) for item, picture in zip(encoded, boxes)]
+        [heat_target(item[0], picture, side, stride) for item, picture in zip(encoded, boxes)]
     )
     rows: torch.Tensor = torch.cat(
         [torch.full((len(picture),), index) for index, picture in enumerate(boxes)]
@@ -68,13 +69,9 @@ def focal_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     return -total.sum() / centre.sum().clamp(min=1)
 
 
-def cell_loss(maps: torch.Tensor, targets: dict, name: str) -> torch.Tensor:
-    """Compute the L1 loss of one pair of maps at the true centres only."""
-    columns: torch.Tensor = targets["cells"][:, 0]
-    lines: torch.Tensor = targets["cells"][:, 1]
-    values: torch.Tensor = maps[targets["rows"], :, lines, columns]
-
-    return (values - targets[name]).abs().sum() / max(1, len(values))
+def cell_loss(values: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
+    """Compute the L1 loss of one pair of numbers read at the true centres."""
+    return (values - truth).abs().sum() / max(1, len(values))
 
 
 def jitter_boxes(boxes: torch.Tensor, amount: float) -> torch.Tensor:
@@ -109,11 +106,13 @@ def class_loss(model: torch.nn.Module, features: torch.Tensor, batch: dict,
 
 def compute_loss(model: torch.nn.Module, outputs: dict, batch: dict, config: dict) -> tuple:
     """Give the weighted total loss and each of its four parts."""
-    targets: dict = build_targets(batch["boxes"], outputs["heat"].shape[-1])
+    side: int = outputs["heat"].shape[-1]
+    targets: dict = build_targets(batch["boxes"], side, batch["images"].shape[-1] // side)
+    sizes, offsets = model.read_boxes(outputs["local"], targets["rows"], targets["cells"])
     parts: dict = {
         "heat": focal_loss(outputs["heat"], targets["heat"]),
-        "size": cell_loss(outputs["size"], targets, "size"),
-        "offset": cell_loss(outputs["offset"], targets, "offset"),
+        "size": cell_loss(sizes, targets["size"]),
+        "offset": cell_loss(offsets, targets["offset"]),
         "class": class_loss(model, outputs["features"], batch, config["train"]["loss"]),
     }
     total: torch.Tensor = sum(config["train"]["loss"][name] * value for name, value in parts.items())

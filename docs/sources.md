@@ -69,6 +69,11 @@ We use only the **ideas** of these works. We copied no code and no text from the
 | The names are smoothed. | Szegedy and others, *Rethinking the Inception Architecture*, 2015, arXiv:1512.00567. | `src/losses.py` |
 | A smooth copy of the model is kept. | Tarvainen and Valpola, *Mean Teachers*, 2017, arXiv:1703.01780. | `src/engine.py` |
 | A threshold uses the mean of each area. | Bradley and Roth, *Adaptive Thresholding Using the Integral Image*, 2007. | `src/preprocess.py` |
+| The edges of a picture are found with the Sobel operator. | Sobel and Feldman, *A 3x3 Isotropic Gradient Operator for Image Processing*, a talk of 1968. | `src/preprocess.py` |
+| A pixel is compared with the mean and the spread of its area (local contrast). | Jarrett and others, *What is the Best Multi-Stage Architecture for Object Recognition?*, 2009. | `src/preprocess.py` |
+| A layer is widened without changing its answers. | Chen, Goodfellow and Shlens, *Net2Net*, 2015, arXiv:1511.05641. | `src/transfer.py` |
+| A neuron which never fires gets new numbers, and nothing listens to it at first. | Sokar and others, *The Dormant Neuron Phenomenon in Deep Reinforcement Learning*, 2023, arXiv:2302.12902. | `src/transfer.py` |
+| Some neurons are switched off at random during the training (dropout). | Srivastava and others, *Dropout: A Simple Way to Prevent Neural Networks from Overfitting*, 2014. | `src/model.py` |
 | The mAP is measured as for COCO. | Lin and others, *Microsoft COCO*, 2014, arXiv:1405.0312. | `src/metrics.py` |
 
 The project also follows its own documents, which are [context.md](context.md) and [specs.md](specs.md).
@@ -89,7 +94,7 @@ To finish, here are the sources that the project names but does **not** use.
 
 ## 5. The sources that are not used
 
-- **Pretrained weights:** the model starts from random values, so it uses none.
+- **Pretrained weights of other people:** the project uses none. A new training can start from a model which this project trained before, on NumPR, so the open point about the licence of the data also applies to it.
 - **MobileNetV4-Conv-S:** the [Makefile](../Makefile) can download these weights. They were learned on ImageNet, whose terms of access limit the pictures to non-commercial research. We advise you not to use them in this project.
 - **EMNIST:** the specification proposes these handwritten characters for later. Check their terms before you add them.
 - **COCO pictures:** we use the way of measuring, but none of the pictures.

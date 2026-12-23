@@ -3,8 +3,10 @@
 # "--set train.epochs=5" or "--set train.optimizer.learning_rate=0.002".
 
 data:
-  # This file gives the names of the classes. All the datasets must number them in this way.
-  classes_file: /home/dr_mokira/Datasets/NumPR/data.yaml
+  # This file gives the names of the classes, and so the number of outputs of the
+  # model. All the datasets must number them in this way.
+  classes_file: /home/dr_mokira/Datasets/NumPR/train/data.yaml
+  # classes_file: configs/characters.yaml
   # Each of these two folders holds "images" and "labels".
   train_data: "/home/dr_mokira/Datasets/NumPR/train"
   test_data: "/home/dr_mokira/Datasets/NumPR/test"
@@ -19,17 +21,26 @@ data:
 
   preprocess:
     input_size: 128
+    # The picture is cleaned at "detail" times this size, then reduced. 1 cleans
+    # directly at "input_size", which is the fastest.
+    detail: 1
     # Set this value to false to test the model without the threshold step.
     threshold: true
     # The window is the side of the small area around each pixel.
-    window: 63
+    window: 15
     # A pixel is ink when it is darker than its area by at least this amount.
-    offset: 0.05
+    offset: 0.02
+    # The views given to the network, one layer each. "ink" is the result of the
+    # grey levels, the blur and the threshold, so the input is [1, 1, 128, 128].
+    # "contrast" and "edges" may be added after it. They keep the shapes under a
+    # poor light, but they give more layers and cost more operations.
+    channels: [ink]
 
   augment:
     # These values change the training pictures, so the model meets many situations.
     scale: [0.55, 1.15]
-    stretch: [0.7, 1.5]
+    # Most NumPR training pictures were squashed into squares, so they are widened.
+    stretch: [1.0, 3.5]
     rotation: 18.0
     shear: 8.0
     brightness: 0.2
@@ -53,22 +64,37 @@ model:
   channels: [8, 16, 32, 64, 64]
   blocks: [2, 4, 3, 2]
   neck_channels: 24
-  hidden: 96
+  # The classifier names the characters. It runs once for each character found.
+  classifier:
+    # Its neurons. Each one costs operations for every place of "max_detections".
+    hidden: 96
+    # During the training only, this share of the neurons is switched off at
+    # random, so the model cannot rely on a few of them. 0 switches this off.
+    dropout: 0.1
+    # A silent neuron still passes this share of its number, so it can learn
+    # again. Without it, half of the neurons of an earlier model stayed silent.
+    leak: 0.1
+  # The largest number of characters found in one picture. The count of operations
+  # assumes that all these places are used. Check it with "src/complexity.py".
   max_detections: 128
+  # The first layer halves the picture (2) or keeps its size (1). 2 makes the
+  # network about four times faster. NumPR characters are large enough for it.
+  stem_stride: 2
 
 train:
-  epochs: 60
+  epochs: 100
   threads: 4
   seed: 42
 
   # How the pictures are served to the model. The tests use this section too.
   loader:
-    batch_size: 48
+    batch_size: 32
     # This number of helpers prepare the pictures while the model works.
     workers: 4
 
   # AdamW, the method which corrects the model after each batch.
   optimizer:
+    # Use a lower value, such as 0.001, when "start_from" names a saved model.
     learning_rate: 0.004
     weight_decay: 0.02
 
@@ -95,6 +121,10 @@ train:
     # true continues the training saved in the output folder. When that folder holds
     # no checkpoint, a new training starts.
     resume: true
+    # null starts a new training from random numbers. The path of a saved "best.pt"
+    # starts it from that model instead. A checkpoint of the output folder comes
+    # first.
+    start_from: null
     # A checkpoint is saved at every epoch. Only this number of the newest ones is
     # kept, and the older ones are deleted. Write "null" to keep them all.
     keep: 3
@@ -113,4 +143,4 @@ eval:
   epoch_pictures: 12
 
 output:
-  folder: runs/numpr
+  folder: runs/numpr_128

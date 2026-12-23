@@ -178,6 +178,25 @@ def test_the_training_command_keeps_a_dated_log(toy_config_file: Path,
     assert re.search(line, record.read_text(encoding="utf-8"), re.MULTILINE)
 
 
+def test_a_training_can_start_from_a_saved_model(toy_config_file: Path,
+                                                 tmp_path: Path) -> None:
+    """The start is measured and saved in best.pt before any learning."""
+    config: dict = load_config(str(toy_config_file), ("train.epochs=1",))
+    first: Path = Path(config["output"]["folder"]) / "best.pt"
+    messages: list = []
+    listener: int = 0
+
+    fit(config)
+    config["train"]["checkpoint"]["start_from"] = str(first)
+    config["output"]["folder"] = str(tmp_path / "second")
+    listener = logger.add(messages.append)
+    fit(config)
+    logger.remove(listener)
+    assert "The model starts with the numbers learned in" in "".join(messages)
+    assert "Before any learning" in "".join(messages)
+    assert (tmp_path / "second" / "best.pt").is_file()
+
+
 def test_a_new_share_is_handled_after_a_training(toy_config_file: Path) -> None:
     """The old best score is forgotten, and the final test follows best.pt."""
     config: dict = load_config(str(toy_config_file), ("train.epochs=1",))

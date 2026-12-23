@@ -59,6 +59,17 @@ def test_datasets_with_other_classes_are_refused(toy_config_file: Path, tmp_path
         load_config(str(toy_config_file))
 
 
+def test_a_dataset_may_know_only_the_first_classes(toy_config_file: Path,
+                                                   tmp_path: Path) -> None:
+    """A model may have more outputs than the classes of its pictures."""
+    names: Path = tmp_path / "characters.yaml"
+    config: dict = {}
+
+    names.write_text("names: ['0', '1', 'a']\n")
+    config = load_config(str(toy_config_file), (f"data.classes_file={names}",))
+    assert config["data"]["class_names"] == ["0", "1", "a"]
+
+
 @pytest.mark.parametrize("value", ["0", "1", "1.5", "-0.2", "half", "true"])
 def test_a_wrong_validation_share_is_refused(toy_config_file: Path, value: str) -> None:
     """The share must be a number between 0 and 1, without the two ends."""
@@ -125,3 +136,34 @@ def test_the_choice_about_empty_labels_is_true_or_false(toy_config_file: Path) -
     """Another word would be read as true, so it is refused."""
     with pytest.raises(ValueError, match="keep_empty"):
         load_config(str(toy_config_file), ("data.filter.keep_empty=maybe",))
+
+
+def test_the_dropout_of_the_classifier_can_be_changed(toy_config_file: Path) -> None:
+    """The command line reaches the settings of the classifier."""
+    config: dict = load_config(str(toy_config_file), ("model.classifier.dropout=0.3",))
+
+    assert config["model"]["classifier"]["dropout"] == 0.3
+
+
+@pytest.mark.parametrize("value", ["1", "-0.1", "half", "null"])
+def test_a_wrong_dropout_is_refused(toy_config_file: Path, value: str) -> None:
+    """The dropout is a share of the neurons, which cannot be all of them."""
+    with pytest.raises(ValueError, match="model.classifier.dropout"):
+        load_config(str(toy_config_file), (f"model.classifier.dropout={value}",))
+
+
+def test_the_old_place_of_hidden_is_refused(toy_config_file: Path) -> None:
+    """A setting left at its former place is not ignored in silence."""
+    config: dict = yaml.safe_load(toy_config_file.read_text())
+
+    config["model"]["hidden"] = 32
+    toy_config_file.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="model.classifier.hidden"):
+        load_config(str(toy_config_file))
+
+
+@pytest.mark.parametrize("value", ["1", "-0.1", "half"])
+def test_a_wrong_leak_is_refused(toy_config_file: Path, value: str) -> None:
+    """The leak is a small share of the number of a neuron."""
+    with pytest.raises(ValueError, match="model.classifier.leak"):
+        load_config(str(toy_config_file), (f"model.classifier.leak={value}",))

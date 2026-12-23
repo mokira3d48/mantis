@@ -23,7 +23,7 @@ import torch
 import yaml
 from loguru import logger
 
-from architecture import describe_model
+from architecture import describe_model, real_sample
 from checkpoint import (find_checkpoint, restore, save_best, save_checkpoint,
                         set_results_aside)
 from config import load_config
@@ -37,6 +37,10 @@ from model import build_model
 from plots import plot_history, render_epoch
 from progress import MEASURES, epoch_report
 from samples import draw_samples
+from transfer import box_samples, load_weights, revive_neurons
+
+# The pictures whose boxes show which neurons of a saved model never fire.
+WAKING_PICTURES = 500
 
 
 def parse_arguments(words: list | None = None) -> argparse.Namespace:
@@ -76,6 +80,18 @@ def create_run(config: dict, steps: int) -> dict:
     }
 
 
+def begin_new(run: dict, config: dict, folder: Path) -> Path | None:
+    """Prepare a new training: load its first numbers and move older results aside.
+
+    The result is the folder which received the older results, or None.
+    """
+    path: str | None = config["train"]["checkpoint"].get("start_from")
+
+    if path:
+        load_weights(run, Path(path), config)
+    return set_results_aside(folder)
+
+
 def start_folder(run: dict, config: dict) -> Path:
     """Prepare the output folder, and load its checkpoint if there is one.
 
@@ -95,7 +111,7 @@ def start_folder(run: dict, config: dict) -> Path:
     if found:
         restore(run, found, config)
     else:
-        aside = set_results_aside(folder)
+        aside = begin_new(run, config, folder)
     if resume and not found:
         logger.warning(f"There is no checkpoint in {folder}, so a new training starts.")
     if aside:
@@ -173,6 +189,7 @@ def finish_epoch(run: dict, results: tuple, config: dict, folder: Path) -> None:
 def announce(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
     """Tell what is going to be trained, for how long and where it is written."""
     count: int = sum(value.numel() for value in run["model"].parameters())
+    table: str = ""
     keep: int | None = config["train"]["checkpoint"].get("keep")
     rotation: str = ("Every checkpoint is kept." if keep is None else
                      f"Old checkpoints are deleted, and the newest {keep} are kept.")
@@ -186,7 +203,45 @@ def announce(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
         f"after every epoch. {rotation}"
     )
     logger.info(f"Each time the model gets better, its results are drawn in {folder / 'renders'}.")
-    logger.info(f"The layers of the model follow.\n{describe_model(run['model'], config)}")
+    table = describe_model(run["model"], real_sample(loaders[1].dataset))
+    logger.info(f"The layers of the model follow.\n{table}")
+
+
+def score_start(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
+    """Measure the starting model, and keep it as the best one so far.
+
+    So "best.pt" is only replaced by an epoch which does better than the start.
+    """
+    metric: str = config["train"]["checkpoint"]["best_metric"]
+    results: tuple = validate(run["ema"], loaders[1], config, "Start valid")
+    summary: dict = results[1]
+
+    run["best"] = summary[metric]
+    save_best(run, config, summary, folder / "best.pt")
+    render_epoch(loaders[1].dataset.paths, results[2], summary, config, 0)
+    logger.info(
+        f"Before any learning, the model reaches a mAP@0.5 of {summary['map50']:.3f} and a "
+        f"mAP@0.5:0.95 of {summary['map50_95']:.3f}. It is saved in best.pt."
+    )
+
+
+def wake_neurons(run: dict, dataset) -> None:
+    """Give new numbers to the neurons of the starting model which never fire."""
+    samples: torch.Tensor = box_samples(run["ema"], dataset, WAKING_PICTURES)
+    count: int = revive_neurons(run["ema"], samples)
+
+    run["model"].classifier.load_state_dict(run["ema"].classifier.state_dict())
+    logger.info(f"We gave new numbers to {count} neurons of the classifier which never fired "
+                f"on {len(samples)} boxes. Nothing listens to them at first.")
+
+
+def open_training(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
+    """Show what will be learned, and from which level, before the first epoch."""
+    show_samples(loaders, config, folder)
+    announce(run, loaders, config, folder)
+    if run["epoch"] == 0 and config["train"]["checkpoint"].get("start_from"):
+        wake_neurons(run, loaders[0].dataset)
+        score_start(run, loaders, config, folder)
 
 
 def fit(config: dict) -> list:
@@ -201,8 +256,7 @@ def fit(config: dict) -> list:
     loaders = prepare_data(config)
     run = create_run(config, len(loaders[0]))
     folder = start_folder(run, config)
-    show_samples(loaders, config, folder)
-    announce(run, loaders, config, folder)
+    open_training(run, loaders, config, folder)
     while run["epoch"] < config["train"]["epochs"]:
         run["epoch"] += 1
         results = run_epoch(run, loaders, config)

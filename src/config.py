@@ -50,6 +50,24 @@ def check_data(data: dict) -> None:
         raise ValueError("The setting data.filter.keep_empty must be true or false.")
 
 
+def check_classifier(model: dict) -> None:
+    """Check the settings of the classifier, which have their own section."""
+    classifier: object = model.get("classifier")
+    share: object = classifier.get("dropout") if isinstance(classifier, dict) else None
+    leak: object = classifier.get("leak", 0.0) if isinstance(classifier, dict) else None
+
+    if "hidden" in model:
+        raise ValueError("The setting model.hidden is now model.classifier.hidden.")
+    if not isinstance(classifier, dict) or "hidden" not in classifier:
+        raise ValueError("The section model.classifier must give hidden and dropout.")
+    if type(share) not in (int, float) or not 0 <= share < 1:
+        raise ValueError("The setting model.classifier.dropout must be 0 or more, "
+                         "and less than 1.")
+    if type(leak) not in (int, float) or not 0 <= leak < 1:
+        raise ValueError("The setting model.classifier.leak must be 0 or more, "
+                         "and less than 1.")
+
+
 def apply_override(config: dict, override: str) -> None:
     """Change one setting from a text such as "train.optimizer.learning_rate=0.1".
 
@@ -75,12 +93,14 @@ def read_class_names(path: Path) -> list:
 def check_datasets(data: dict) -> None:
     """Check that both folders exist and number their classes in the same way.
 
-    A dataset may bring its own "data.yaml" next to its folder. If its names
-    differ, its labels would be read wrongly, so we stop.
+    A dataset may bring its own "data.yaml" next to its folder. Its names must be
+    the first names of the classes file, in the same order. Otherwise its labels
+    would be read wrongly, so we stop.
     """
     key: str = ""
     folder: Path = Path()
     own_file: Path = Path()
+    own: list = []
 
     for key in ("train_data", "test_data"):
         if not isinstance(data[key], str):
@@ -89,7 +109,8 @@ def check_datasets(data: dict) -> None:
         if not folder.is_dir():
             raise FileNotFoundError(f"The dataset folder {folder} does not exist.")
         own_file = folder.parent / "data.yaml"
-        if own_file.is_file() and read_class_names(own_file) != data["class_names"]:
+        own = read_class_names(own_file) if own_file.is_file() else []
+        if own != data["class_names"][: len(own)]:
             raise ValueError(f"The class names of {own_file} differ from the classes file.")
 
 
@@ -142,6 +163,7 @@ def load_config(path: str, overrides: tuple = ()) -> dict:
     for override in overrides:
         apply_override(config, override)
     check_data(config["data"])
+    check_classifier(config["model"])
     check_train(config["train"])
     check_rotation(config["train"]["checkpoint"])
     check_split(config["data"])

@@ -56,7 +56,7 @@ def test_batches_have_the_right_shape(toy_config_file: Path, toy_root: Path) -> 
     _, paths = filter_folder(config["data"]["train_data"], config["data"])
     batch: dict = next(iter(build_loader(paths, config, False)))
 
-    assert batch["images"].shape == (6, 1, 128, 128)
+    assert batch["images"].shape == (6, len(config["data"]["preprocess"]["channels"]), 128, 128)
     assert batch["boxes"][0].shape == (2, 4) and batch["labels"][0].shape == (2,)
     assert batch["images"].max() == 1
 
