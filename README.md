@@ -68,8 +68,8 @@ The next drawing shows the path of one picture through the model, and the cost o
   Your picture (any size)
          |
          v
-  +-------------+   It turns the picture grey and cleans it at 256 x 256 pixels,
-  |  Cleaning   |   then halves it to 128 x 128.                   2.88 million
+  +-------------+   It turns the picture grey and cleans it at 128 x 128 pixels,
+  |  Cleaning   |   which is the size that the network reads.      2.88 million
   +-------------+
          |
          v
@@ -370,7 +370,7 @@ A model can only learn from what it receives. Each time a training or a final te
         |          is also changed at random.
         +----------------------------->  <group>_framed.png     grey, 128 x 128
         |
-   [ cleaning ]    The grey picture is blurred, then a threshold keeps the ink.
+   [ cleaning ]    The noise is removed, then a threshold keeps the ink.
         |          The result has 128 x 128 pixels and one layer: [1, 1, 128, 128].
         +----------------------------->  <group>_ready.png      ink and paper
         |
@@ -379,6 +379,37 @@ A model can only learn from what it receives. Each time a training or a final te
 ```
 
 *Figure 12. The pictures which are drawn at each start.*
+
+Let us look closer at the cleaning. The picture is first made clearer, and only then turned into ink and paper. **Noise** is the grain which a camera adds to a picture.
+
+```
+   grey picture, 128 pixels       This is the side of the model, with no upscaling.
+        |
+        v
+   [ CLAHE ]                      Each small area gets a stronger contrast.
+        |
+        v
+   [ bilateral filter ]           The noise goes down, and the edges stay.
+        |
+        v
+   [ unsharp masking ]            1.65 x picture - 0.65 x blurred copy: sharper edges.
+        |
+        v
+   [ threshold ]                  Each pixel becomes ink (1) or paper (0).
+        |
+        v
+   [ closing ]                    Small breaks in a stroke are filled.
+```
+
+**Contrast** is the difference between dark and light. The next drawing shows what the last step, the **closing**, does to a broken stroke.
+
+```
+   broken stroke           the ink grows             the ink shrinks back
+    ###  ###      -->       ##########       -->        ########
+                                                  the break stays filled
+```
+
+The values are in `data.preprocess.clahe`, `denoise` and `closing`. The number `closing` is the side of the square which fills the gaps, so 8 means 8 x 8 pixels. A side of 8 is large for a picture of 128 pixels: it also fills the holes of the characters and the gaps between them, so that many of them become black blocks. A side of 2 keeps their shapes, and 1 switches the closing off. You should still check the sheets, since CLAHE can make the noise of a plain background stronger. A model which was saved before these steps keeps its own cleaning, which is a 3 x 3 Gaussian blur and a threshold.
 
 **Two more views** can be added with `data.preprocess.channels: [ink, contrast, edges]`. The **contrast** view compares each pixel with the mean and the spread of its area. The **edges** view shows where the grey changes quickly. The input then has three layers, and each view has its own sheet.
 
@@ -391,7 +422,7 @@ The next table shows why you may want them. It gives how much of the shape of a 
 | A strong shadow covers one side. | 89 % | 100 % | 99 % |
 | Dark and pale are swapped. | 85 % | 100 % | 100 % |
 
-This table measures the views, not the model. A gain in the answers of the model has not been measured.
+This table measures the views, not the model. A gain in the answers of the model has not been measured. It was also made before the cleaning steps above, so the numbers of the ink view may now differ.
 
 The training draws the `training` group and the `validation` group in `runs/numpr/samples/`. The final test draws the `test` group in `runs/numpr/test/samples/`. The sheets of a group show the same pictures at the same places, so that you can compare them. The red boxes come from the labels.
 
@@ -715,9 +746,12 @@ Now that you know where to look, here are the settings that you will change most
 | `data.sample_pictures` | 8 | It sets how many pictures of each group are drawn at the start. |
 | `data.filter.keep_empty` | `true` | When it is `false`, pictures with an empty label file are left out. |
 | `data.preprocess.input_size` | 128 | It is the side of the square that the model receives. |
-| `data.preprocess.detail` | 2 | The picture is cleaned at twice that side, then halved. |
-| `data.preprocess.window` | 47 | It is the side of the area around a pixel, in pixels of the cleaning. |
-| `data.preprocess.offset` | 0.04 | A pixel is ink when it is darker than its area by this amount. |
+| `data.preprocess.detail` | 1 | The picture is cleaned at that side. A larger number would upscale it first. |
+| `data.preprocess.window` | 15 | It is the side of the area around a pixel, in pixels of the model. |
+| `data.preprocess.offset` | 0.02 | A pixel is ink when it is darker than its area by this amount. |
+| `data.preprocess.clahe` | see the file | It strengthens the contrast of each small area. `null` switches it off. |
+| `data.preprocess.denoise` | see the file | It lowers the noise and sharpens the edges. `null` gives the older 3 x 3 blur. |
+| `data.preprocess.closing` | 8 | It is the side of the square which fills gaps in the ink. 1 switches it off. |
 | `data.preprocess.channels` | `[ink]` | It lists the views given to the model, one layer each. |
 | `model.stem_stride` | 1 | The first layer keeps every pixel with 1, and halves the picture with 2. |
 | `model.classifier.hidden` | 96 | It is the number of neurons of the classifier. |
@@ -744,7 +778,7 @@ Now that you know where to look, here are the settings that you will change most
 A lighter format is also possible. It reads pictures of 160 x 160 pixels, halves them in the first layer and needs only 26.5 million operations. Before any learning, its mAP@0.5 is 0.756. The next command trains it in its own folder.
 
 ```bash
-.venv/bin/python src/train.py --config configs/numpr.yaml --set data.preprocess.input_size=160 --set model.stem_stride=2 --set data.preprocess.window=63 --set output.folder=runs/numpr_160
+.venv/bin/python src/train.py --config configs/numpr.yaml --set data.preprocess.input_size=160 --set model.stem_stride=2 --set data.preprocess.window=19 --set output.folder=runs/numpr_160
 ```
 
 ### 📝 Python API
@@ -758,53 +792,37 @@ import sys
 
 sys.path.insert(0, "src")  # The modules of the project are in this folder.
 
-import torch
+from pathlib import Path
+
 from loguru import logger
-from PIL import Image
 
-from checkpoint import load_file
-from decode import detect
-from model import build_model, fuse_model
-from preprocess import cleaning_size, prepare_picture, read_grey
+from config import read_yaml
+from predict import load_reader, read_characters
 
-# The saved file holds the learned numbers and the settings of the training.
-state = load_file("runs/numpr/best.pt")
-config = state["config"]
-model = build_model(config)
-model.load_state_dict(state["model"])
-model = fuse_model(model)  # This step makes the model faster.
+# The saved model also brings the cleaning with which it was trained.
+settings = read_yaml(Path("configs/numpr.yaml"))
+model, config = load_reader(settings, Path("runs/numpr/best.pt"))
 ```
 
 #### 1. Read one picture
 
 ```python
-picture = "my_picture.jpg"
-size = config["data"]["preprocess"]["input_size"]
-
 # The picture is cleaned in the same way as during the training.
-settings = config["data"]["preprocess"]
-views = prepare_picture(read_grey(picture, cleaning_size(settings)), settings)
-views = torch.from_numpy(views)[None]
-with torch.no_grad():
-    outputs = model(views)
-found = detect(model, outputs, config)[0]
+found = read_characters(model, "my_picture.jpg", config)
 
-# The boxes are given inside the small square, so we bring them back to the picture.
-scale = size / max(Image.open(picture).size)
-for box, score, label in zip(found["boxes"], found["scores"], found["labels"]):
-    if score >= config["eval"]["score_threshold"]:
-        left, top, right, bottom = (box / scale).round().astype(int).tolist()
-        name = config["data"]["class_names"][label]
-        logger.info(f"{name} {score:.2f} {left} {top} {right} {bottom}")
+# The boxes are already given in pixels of your picture.
+for box, score, name in zip(found["boxes"], found["scores"], found["names"]):
+    left, top, right, bottom = box.round().astype(int).tolist()
+    logger.info(f"{name} {score:.2f} {left} {top} {right} {bottom}")
 ```
 
-The program writes one message for each character. It gives the name, the score and then the left, top, right and bottom edges of the box, in pixels. For the picture of Figure 6, the first message of the former model ended with the following text.
+The program writes one message for each character. It gives the name, the score and then the left, top, right and bottom edges of the box, in pixels. A message ends with a text such as the following one.
 
 ```
 B 0.74 270 261 359 369
 ```
 
-The lines are sorted from the highest score to the lowest one, not from left to right.
+Only the characters of which the model is sure are written, and they are sorted from left to right.
 
 Now that you can use the model, here is where each part of the code lives.
 

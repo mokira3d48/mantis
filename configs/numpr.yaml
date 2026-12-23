@@ -21,8 +21,8 @@ data:
 
   preprocess:
     input_size: 128
-    # The picture is cleaned at "detail" times this size, then reduced. 1 cleans
-    # directly at "input_size", which is the fastest.
+    # The grey picture is cleaned at "detail" times this size. 1 cleans it at the
+    # size of the model, without any upscaling.
     detail: 1
     # Set this value to false to test the model without the threshold step.
     threshold: true
@@ -30,8 +30,35 @@ data:
     window: 15
     # A pixel is ink when it is darker than its area by at least this amount.
     offset: 0.02
+    # Before the threshold, the grey picture follows the steps of this OpenCV
+    # code, written with NumPy:
+    #   clahe     = createCLAHE(clip_limit, (tiles, tiles)).apply(grey)
+    #   denoised  = bilateralFilter(clahe, diameter, sigma_colour, sigma_space)
+    #   blur      = GaussianBlur(denoised, (0, 0), sigmaX=sigma_blur)
+    #   sharpened = addWeighted(denoised, 1 + sharpen, blur, -sharpen, 0)
+    clahe:
+      # A larger limit strengthens the contrast more, and the grain too.
+      clip_limit: 2.0
+      # The picture is cut in "tiles" x "tiles" areas, each with its own contrast.
+      tiles: 8
+    denoise:
+      # The side of the disc of pixels which the bilateral filter averages.
+      diameter: 5
+      # In grey levels, from 0 to 255: how close two greys must be to be mixed.
+      sigma_colour: 25
+      # In pixels: how close two pixels must be.
+      sigma_space: 25
+      # The width of the Gaussian blur, in pixels.
+      sigma_blur: 1.1
+      # 0.65 gives 1.65 x denoised - 0.65 x blur.
+      sharpen: 0.65
+    # Morphological closing, after the threshold: the ink grows, then shrinks
+    # back, so that gaps in the ink are filled. This is the side of the square,
+    # in pixels of the model: 8 means 8 x 8, and 1 does not close. A large side
+    # also fills the holes of the characters and the gaps between them.
+    closing: 2
     # The views given to the network, one layer each. "ink" is the result of the
-    # grey levels, the blur and the threshold, so the input is [1, 1, 128, 128].
+    # grey levels, the cleaning above and the threshold: [1, 1, 128, 128].
     # "contrast" and "edges" may be added after it. They keep the shapes under a
     # poor light, but they give more layers and cost more operations.
     channels: [ink]

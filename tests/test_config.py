@@ -191,6 +191,19 @@ def test_a_wrong_widening_is_refused(toy_config_file: Path, value: str) -> None:
 
 
 @pytest.mark.parametrize("change", [
+    "data.preprocess.denoise.diameter=4", "data.preprocess.denoise.diameter=5.0",
+    "data.preprocess.denoise.sigma_colour=0", "data.preprocess.denoise.sharpen=-1",
+    "data.preprocess.denoise={diameter: 5}", "data.preprocess.clahe.tiles=0",
+    "data.preprocess.clahe.clip_limit=-1", "data.preprocess.clahe={tiles: 8}",
+    "data.preprocess.closing=0", "data.preprocess.closing=2.5",
+])
+def test_a_wrong_cleaning_is_refused(toy_config_file: Path, change: str) -> None:
+    """The disc of the bilateral filter has an odd side, and no value is too small."""
+    with pytest.raises(ValueError, match="data.preprocess.(denoise|clahe|closing)"):
+        load_config(str(toy_config_file), (change,))
+
+
+@pytest.mark.parametrize("change", [
     "train.scheduler.min_learning_rate=4e-5", "train.scheduler.min_learning_rate=1.0",
     "train.scheduler.warmup_start_learning_rate=-0.1", "train.scheduler.warmup_epochs=1.5",
 ])

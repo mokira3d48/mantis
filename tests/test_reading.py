@@ -147,6 +147,7 @@ def test_the_training_and_the_second_reading_see_the_same(toy_config_file: Path,
 
     studied = CharDataset([path], config, True)[0]
     wide = fit_picture(load_picture(path, settings), settings, 2.5)
+    # The picture is cleaned at the size of the model, without any upscaling.
     assert wide.size == (128, 51)
     assert np.array_equal(studied["image"].numpy(), prepare_picture(wide, settings))
     assert studied["frame"].tolist() == [0, 38, 128, 51]

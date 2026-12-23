@@ -23,6 +23,9 @@ DATA_PARTS = ("preprocess", "augment", "filter")
 # The section "train" holds these values, and one section for each of its parts.
 TRAIN_VALUES = ("epochs", "threads", "seed", "device")
 TRAIN_PARTS = ("loader", "optimizer", "scheduler", "ema", "loss", "checkpoint")
+# The values of "data.preprocess.denoise" and "clahe" (see "preprocess.py").
+DENOISE_VALUES = ("diameter", "sigma_colour", "sigma_space", "sigma_blur", "sharpen")
+CLAHE_VALUES = ("clip_limit", "tiles")
 
 
 def read_yaml(path: Path) -> dict:
@@ -42,6 +45,41 @@ def check_sections(config: dict, path: Path) -> None:
         raise ValueError(f"The file {path} lacks these sections: {', '.join(missing)}.")
 
 
+def check_denoise(steps: object) -> None:
+    """Check the settings of the noise removal, which can be left out.
+
+    All the values are above 0, except "sharpen", which may be 0.
+    """
+    names: str = ", ".join(DENOISE_VALUES)
+    wrong: list = []
+
+    if steps is None:
+        return
+    if not isinstance(steps, dict) or set(steps) != set(DENOISE_VALUES):
+        raise ValueError(f"The setting data.preprocess.denoise must hold: {names}.")
+    wrong = [name for name, value in steps.items() if type(value) not in (int, float)
+             or value < 0 or (value == 0 and name != "sharpen")]
+    if wrong:
+        raise ValueError("These settings of data.preprocess.denoise are not numbers, or "
+                         f"are too small: {', '.join(wrong)}.")
+    if type(steps["diameter"]) is not int or steps["diameter"] % 2 == 0:
+        raise ValueError("The setting data.preprocess.denoise.diameter must be an odd "
+                         "whole number.")
+
+
+def check_clahe(contrast: object) -> None:
+    """Check the settings of the contrast of each area, which can be left out."""
+    if contrast is None:
+        return
+    if not isinstance(contrast, dict) or set(contrast) != set(CLAHE_VALUES):
+        raise ValueError(f"The setting data.preprocess.clahe must hold: {', '.join(CLAHE_VALUES)}.")
+    if type(contrast["clip_limit"]) not in (int, float) or contrast["clip_limit"] < 0:
+        raise ValueError("The setting data.preprocess.clahe.clip_limit must be 0 or more.")
+    if type(contrast["tiles"]) is not int or contrast["tiles"] < 1:
+        raise ValueError("The setting data.preprocess.clahe.tiles must be a whole number "
+                         "which is 1 or more.")
+
+
 def check_data(data: dict) -> None:
     """Check that the sections about the pictures are inside "data"."""
     missing: list = [name for name in DATA_PARTS if not isinstance(data.get(name), dict)]
@@ -52,6 +90,10 @@ def check_data(data: dict) -> None:
         raise ValueError(f"The section data lacks these sections: {', '.join(missing)}.")
     if type(data["filter"].get("keep_empty")) is not bool:
         raise ValueError("The setting data.filter.keep_empty must be true or false.")
+    if type(data["preprocess"].get("closing", 1)) is not int or data["preprocess"].get("closing", 1) < 1:
+        raise ValueError("The setting data.preprocess.closing must be a whole number from 1.")
+    check_clahe(data["preprocess"].get("clahe"))
+    check_denoise(data["preprocess"].get("denoise"))
     # Both can be left out (see "preprocess.py").
     for name in ("square", "widen"):
         ratio = data["preprocess"].get(name, 1)

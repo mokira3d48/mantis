@@ -187,7 +187,7 @@ class CharDataset(Dataset):
         """Give the two stages of one picture, with its boxes and its classes.
 
             file --> loaded grey --> [new photo] --> preprocessing --> views
-                                     training only   shape, blur,
+                                     training only   shape, cleaning,
                                                      threshold, margins
 
         The result is (grey picture, views, boxes, classes). The grey picture fits the

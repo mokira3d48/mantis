@@ -6,12 +6,17 @@ from PIL import Image
 
 from augment import (change_light, clip_boxes, lose_details, new_photo, random_matrix,
                      transform_boxes, warp_image)
-from preprocess import (box_mean, edge_strength, extract_ink, fit_picture, fit_size,
-                        frame_of, gaussian_blur, local_contrast, move_boxes,
-                        pad_to_square, prepare_picture)
+from preprocess import (bilateral_filter, box_mean, clean_grey, close_gaps, edge_strength,
+                        equalise_contrast, extract_ink, fit_picture, fit_size, frame_of,
+                        gaussian_blur, gaussian_filter, gaussian_weights, load_size,
+                        local_contrast, move_boxes, pad_to_square, prepare_picture,
+                        unsharp_mask)
 
 SETTINGS = {"threshold": True, "window": 15, "offset": 0.05}
 CHANGES = {"scale": [0.4, 1.0], "stretch": [0.8, 1.2], "shear": 5, "size": 128}
+CLAHE = {"clip_limit": 2.0, "tiles": 8}
+DENOISE = {"diameter": 5, "sigma_colour": 25, "sigma_space": 25, "sigma_blur": 1.1,
+           "sharpen": 0.65}
 
 
 def test_the_picture_keeps_its_proportions() -> None:
@@ -24,6 +29,100 @@ def test_blur_keeps_a_plain_picture() -> None:
     grey: np.ndarray = np.full((8, 9), 0.4, dtype=np.float32)
 
     assert np.allclose(gaussian_blur(grey), grey)
+
+
+def made_up_grey(height: int, width: int) -> np.ndarray:
+    """Give a fixed 8-bit picture which is full of edges."""
+    return ((np.arange(height * width).reshape(height, width) * 37) % 121 + 60).astype(np.uint8)
+
+
+@pytest.mark.parametrize("shape, sums, first", [
+    ((24, 40), (128223, 127847, 125727), [0, 66, 203, 255, 4, 133]),
+    ((30, 41), (165316, 164957, 162898), [0, 87, 214, 255, 52, 138]),
+])
+def test_the_steps_give_the_values_of_opencv(shape: tuple, sums: tuple, first: list) -> None:
+    """These numbers were computed with OpenCV 5.0 and the code of the project owner.
+
+    The first shape is cut in equal tiles by CLAHE, and the second one is not. The
+    bilateral filter rounds to the nearest grey, so it may differ by one level.
+    """
+    clahe: np.ndarray = equalise_contrast(made_up_grey(*shape), CLAHE)
+    denoised: np.ndarray = bilateral_filter(clahe, DENOISE)
+    sharp: np.ndarray = unsharp_mask(denoised, 1.1, 0.65)
+
+    assert int(clahe.sum()) == sums[0]
+    assert int(gaussian_filter(denoised, 1.1).sum()) == pytest.approx(sums[1], abs=clahe.size)
+    assert int(sharp.sum()) == pytest.approx(sums[2], abs=clahe.size)
+    assert np.abs(sharp[0, :6].astype(int) - first).max() <= 3
+
+
+def test_the_weights_of_the_blur_are_whole_and_symmetric() -> None:
+    """With a sigma of 1.1, there are 9 weights whose sum is 256."""
+    weights: np.ndarray = gaussian_weights(1.1)
+
+    assert len(weights) == 9 and weights.sum() == 256
+    assert np.array_equal(weights, weights[::-1]) and weights.argmax() == 4
+
+
+def test_the_bilateral_filter_removes_grain_but_keeps_an_edge() -> None:
+    """Each side of an edge is averaged with itself only."""
+    grey: np.ndarray = np.full((16, 16), 50, dtype=np.int64)
+    clean: np.ndarray = np.empty(0)
+
+    grey[:, 8:] = 200
+    grey += np.random.default_rng(0).integers(-8, 9, grey.shape)
+    clean = bilateral_filter(grey.astype(np.uint8), DENOISE).astype(int)
+    assert clean[:, :8].std() < grey[:, :8].std() / 2
+    assert (clean[:, 8] - clean[:, 7]).min() > 130
+
+
+def test_the_cleaning_keeps_a_plain_picture_without_clahe() -> None:
+    """A picture of one grey has no noise and no edge, so it is not changed."""
+    grey: np.ndarray = np.full((8, 9), 0.4, dtype=np.float32)
+
+    assert np.allclose(clean_grey(grey, {"denoise": DENOISE}), grey)
+
+
+def test_clahe_strengthens_a_weak_contrast() -> None:
+    """Two close greys are further apart afterwards."""
+    grey: np.ndarray = np.full((64, 64), 100, dtype=np.uint8)
+    result: np.ndarray = np.empty(0)
+
+    grey[:, ::4] = 110
+    result = equalise_contrast(grey, CLAHE)
+    assert result.dtype == np.uint8 and result.std() > grey.std()
+
+
+def test_a_model_saved_without_the_cleaning_keeps_its_filter() -> None:
+    """The pictures of an older model are cleaned as during its training."""
+    grey: np.ndarray = np.random.default_rng(0).random((12, 10)).astype(np.float32)
+
+    assert np.array_equal(clean_grey(grey, SETTINGS), gaussian_blur(grey))
+    assert load_size({"input_size": 128}) == 192
+
+
+def test_the_upscaled_cleaning_gives_a_binary_picture() -> None:
+    """A model saved with "detail" 2 still receives 0 and 1 only."""
+    settings: dict = {**SETTINGS, "input_size": 32, "detail": 2, "clahe": CLAHE,
+                      "denoise": DENOISE}
+    picture: Image.Image = Image.fromarray((writing() * 255).astype(np.uint8)).resize((64, 38))
+    views: np.ndarray = prepare_picture(picture, settings)
+
+    assert views.shape == (1, 32, 32) and set(np.unique(views)) == {0.0, 1.0}
+    assert load_size(settings) == 64
+
+
+def test_closing_fills_a_break_in_a_stroke() -> None:
+    """A gap of one pixel is filled, and nothing else is added."""
+    ink: np.ndarray = np.zeros((9, 11), dtype=np.float32)
+    closed: np.ndarray = np.empty(0)
+
+    ink[4, 2:5] = ink[4, 6:9] = 1
+    closed = close_gaps(ink, 3)
+    assert closed[4, 2:9].all() and closed.sum() == 7 and closed.dtype == np.float32
+    assert close_gaps(ink, 1) is ink
+    # A side of 2 also fills the gap, and it does not move the ink.
+    assert np.array_equal(close_gaps(ink, 2), closed)
 
 
 def test_box_mean_equals_the_direct_mean() -> None:

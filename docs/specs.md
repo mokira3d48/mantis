@@ -34,28 +34,50 @@ Maintenant que le but est clair, voyons comment préparer l'image.
 
 ## 2. Le nettoyage de l'image
 
-Seule la forme de l'écriture nous intéresse. Quatre étapes retirent donc tout ce qui est inutile.
+Seule la forme de l'écriture nous intéresse. Cinq étapes retirent donc tout ce qui est inutile.
 
 ```
   Photo en couleurs
        |
        v
-  [1] Redimensionnement ... L'image prend une taille de 256 x 256 pixels.
+  [1] Niveaux de gris ..... Les couleurs disparaissent et seuls les gris restent.
        |
        v
-  [2] Niveaux de gris ..... Les couleurs disparaissent et seuls les gris restent.
+  [2] Redimensionnement ... L'image tient dans un carré de 128 pixels de côté.
        |
        v
-  [3] Flou gaussien ....... Un flou léger cache les petites poussières.
+  [3] Nettoyage du gris ... Le contraste monte et les contours deviennent nets.
        |
        v
   [4] Seuillage ........... Chaque pixel devient de l'encre (1) ou du papier (0).
        |
        v
+  [5] Fermeture ........... Les petites coupures des traits sont bouchées.
+       |
+       v
   Image propre en noir et blanc
 ```
 
-*Figure 2. Quatre étapes transforment une photo en un dessin propre de l'écriture.*
+*Figure 2. Cinq étapes transforment une photo en un dessin propre de l'écriture.*
+
+La troisième étape se fait elle-même en quatre temps. Le **contraste** est la différence entre le sombre et le clair. Le **bruit** est le grain qu'un appareil photo ajoute à l'image. Le dessin suivant montre comment on améliore le gris sans abîmer les contours :
+
+```
+   image grise
+        |
+        v
+   CLAHE ................... chaque petite zone reçoit plus de contraste.
+        |
+        v
+   filtre bilatéral ........ I' : chaque pixel est mélangé avec ses voisins
+        |                         proches ET de gris semblable.
+        v
+   flou gaussien de I' ..... I_flou : une copie floue (sigma = 1,1).
+        |
+        v
+   masque flou ............. I_net = 1,65 x I' - 0,65 x I_flou
+                             Les contours deviennent plus francs.
+```
 
 La quatrième étape demande de l'attention. Un **seuil** est une limite, et les pixels plus sombres que cette limite comptent comme de l'encre. Nous utilisons un seuil différent pour chaque petite zone, appelé **seuil adaptatif**, à cause des ombres.
 
@@ -72,6 +94,18 @@ La quatrième étape demande de l'attention. Un **seuil** est une limite, et les
 *Figure 3. Un seuil local protège l'écriture qui se trouve dans l'ombre.*
 
 Nous devrons aussi tester le modèle sans la quatrième étape, car le seuillage peut effacer les traits pâles ou très fins.
+
+Après le seuillage, il reste parfois de petites coupures dans les traits. La cinquième étape, appelée **fermeture**, les bouche : l'encre grossit d'abord, puis elle revient à sa taille.
+
+```
+   trait coupé            l'encre grossit          l'encre revient
+    ###  ###      -->       ##########      -->       ########
+                                                  la coupure reste bouchée
+```
+
+*Figure 4. La fermeture répare un trait coupé.*
+
+La fermeture utilise un carré de 8 pixels de côté, que l'on peut changer avec le réglage `data.preprocess.closing`. Ce carré est grand pour une image de 128 pixels : il bouche aussi l'intérieur des caractères et les espaces qui les séparent, et beaucoup deviennent des blocs noirs. Un carré de 2 pixels garde leurs formes, et la valeur 1 supprime la fermeture.
 
 Une fois l'image propre, elle peut entrer dans le réseau de neurones.
 
@@ -101,7 +135,7 @@ Le réseau est formé de quatre parties. Le **backbone** cherche les motifs, le 
             Elle dit « où ».                       Il dit « lequel ».
 ```
 
-*Figure 4. L'image passe par le backbone, puis par le neck, et arrive chez deux spécialistes.*
+*Figure 5. L'image passe par le backbone, puis par le neck, et arrive chez deux spécialistes.*
 
 Regardons maintenant de quoi est fait un bloc.
 
@@ -122,7 +156,7 @@ La première couche est une convolution ordinaire, avec une fenêtre de 3 × 3 p
   cartes produites
 ```
 
-*Figure 5. Un bloc regarde d'abord les formes, puis il mélange les informations.*
+*Figure 6. Un bloc regarde d'abord les formes, puis il mélange les informations.*
 
 Le premier bloc de chaque étage divise par deux la largeur et la hauteur des cartes.
 
@@ -144,7 +178,7 @@ Chaque vue passe par une convolution de 1 × 1, qui la ramène à 24 cartes. Les
                                                              64 x 64, 24 cartes
 ```
 
-*Figure 6. Le neck additionne les trois vues dans une seule grande carte.*
+*Figure 7. Le neck additionne les trois vues dans une seule grande carte.*
 
 Avec cette carte, le modèle peut enfin chercher les caractères.
 
@@ -158,7 +192,7 @@ La tête des boîtes contient une convolution de 3 × 3, où chaque carte a sa p
                                         +--> 2 cartes (une petite correction)
 ```
 
-*Figure 7. La tête des boîtes produit cinq cartes à partir de la carte du neck.*
+*Figure 8. La tête des boîtes produit cinq cartes à partir de la carte du neck.*
 
 La **carte de chaleur** brille au centre de chaque caractère. Nous gardons chaque point qui brille plus que ses huit voisins.
 
@@ -179,7 +213,7 @@ Le classifieur regarde neuf points dans chaque boîte, sur la carte du neck.
      +----------------------+
 ```
 
-*Figure 8. Le classifieur travaille seulement là où un caractère a été trouvé, ce qui économise beaucoup d'opérations.*
+*Figure 9. Le classifieur travaille seulement là où un caractère a été trouvé, ce qui économise beaucoup d'opérations.*
 
 Avec cette conception, vérifions que la limite est respectée.
 
@@ -197,7 +231,9 @@ Le graphique suivant compte les opérations de chaque partie, pour une image qui
   Total                                              4,71 millions  (limite : 5)
 ```
 
-*Figure 9. La conception reste sous la limite de 5 millions d'opérations sur torchinfo.*
+*Figure 10. La conception reste sous la limite de 5 millions d'opérations sur torchinfo.*
+
+La ligne du nettoyage date d'avant les étapes décrites dans la section 2. Avec elles, le compteur du projet donne environ 2,4 millions d'opérations pour nettoyer une image. Le tableau de torchinfo ne les montre pas, car il ne compte que le réseau, qui demande 4,93 millions d'opérations.
 
 Ces nombres viennent d'un calcul sur la conception, qui ne compte pas les comparaisons. Le réseau possède environ 48 000 **paramètres**, qui sont les nombres qu'il apprend.
 
@@ -217,7 +253,7 @@ Un ordinateur fabrique la plupart des leçons, et de vraies photos servent à co
   Photos réelles, annotées à la main ----------------------------> l'examen final
 ```
 
-*Figure 10. Les images fabriquées servent à apprendre, et les photos réelles servent à l'examen.*
+*Figure 11. Les images fabriquées servent à apprendre, et les photos réelles servent à l'examen.*
 
 EMNIST est une collection gratuite de caractères écrits à la main.
 
@@ -248,7 +284,7 @@ Une boîte trouvée doit d'abord bien recouvrir la vraie boîte.
           boîte trouvée
 ```
 
-*Figure 11. Une boîte est correcte quand elle recouvre assez la vraie boîte.*
+*Figure 12. Une boîte est correcte quand elle recouvre assez la vraie boîte.*
 
 Le tableau suivant donne nos **objectifs**, qui ne sont pas encore des résultats.
 

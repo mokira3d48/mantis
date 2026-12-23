@@ -73,6 +73,10 @@ We use only the **ideas** of these works. We copied no code and no text from the
 | The names are smoothed. | Szegedy and others, *Rethinking the Inception Architecture*, 2015, arXiv:1512.00567. | `src/losses.py` |
 | A smooth copy of the model is kept. | Tarvainen and Valpola, *Mean Teachers*, 2017, arXiv:1703.01780. | `src/engine.py` |
 | A threshold uses the mean of each area. | Bradley and Roth, *Adaptive Thresholding Using the Integral Image*, 2007. | `src/preprocess.py` |
+| The contrast of each small area is strengthened, with a limit (CLAHE). | Zuiderveld, *Contrast Limited Adaptive Histogram Equalization*, in *Graphics Gems IV*, 1994. | `src/preprocess.py` |
+| Small breaks in the strokes are filled by a dilation and an erosion (morphological closing). | Serra, *Image Analysis and Mathematical Morphology*, 1982. | `src/preprocess.py` |
+| The grain is removed and the edges are kept (bilateral filter). | Tomasi and Manduchi, *Bilateral Filtering for Gray and Color Images*, 1998. | `src/preprocess.py` |
+| A blurred copy is taken away to sharpen the edges (unsharp masking). It is an old method of photography; we use its simplest form. | Polesel, Ramponi and Mathews, *Image Enhancement via Adaptive Unsharp Masking*, 2000. | `src/preprocess.py` |
 | The edges of a picture are found with the Sobel operator. | Sobel and Feldman, *A 3x3 Isotropic Gradient Operator for Image Processing*, a talk of 1968. | `src/preprocess.py` |
 | A pixel is compared with the mean and the spread of its area (local contrast). | Jarrett and others, *What is the Best Multi-Stage Architecture for Object Recognition?*, 2009. | `src/preprocess.py` |
 | A layer is widened without changing its answers. | Chen, Goodfellow and Shlens, *Net2Net*, 2015, arXiv:1511.05641. | `src/transfer.py` |
@@ -83,7 +87,7 @@ We use only the **ideas** of these works. We copied no code and no text from the
 | A picture may be read a second time, in a changed form, when the model is used. The first paper averages several readings; we keep only the surer one. | Krizhevsky, Sutskever and Hinton, *ImageNet Classification with Deep Convolutional Neural Networks*, 2012. | `src/reading.py` |
 | The mAP is measured as for COCO. | Lin and others, *Microsoft COCO*, 2014, arXiv:1405.0312. | `src/metrics.py` |
 
-The project also follows its own documents, which are [context.md](context.md) and [specs.md](specs.md).
+The project also follows its own documents, which are [context.md](context.md) and [specs.md](specs.md). The order of the cleaning steps and their values come from the picture [denoising.png](../denoising.png) and from a short piece of OpenCV code, which were both given to the project. We wrote these steps with NumPy, so that they behave like those of [OpenCV](https://opencv.org), and we copied no code. To check them, we compared their results with OpenCV 5.0 (Apache-2.0 licence), which was already installed for another project on the computer. The project does not use OpenCV.
 
 The code is now covered, so let us turn to the page that presents the project.
 

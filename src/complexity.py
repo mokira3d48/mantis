@@ -11,6 +11,7 @@ first be reduced by the camera or by the decoder.
 """
 
 import argparse
+import math
 
 import torch
 from loguru import logger
@@ -18,11 +19,24 @@ from loguru import logger
 from config import load_config
 from console import use_loguru
 from model import POINT_STEPS, build_model, classifier_settings, fuse_model
-from preprocess import cleaning_size
+from preprocess import circle_offsets, cleaning_size
 
 LIMIT = 50_000_000
-# Per pixel: resizing (8), grey levels (5), blur (10) and threshold (20).
-PREPARATION_PER_PIXEL = 43
+# Per pixel of the cleaning: resizing (8) and grey levels (5).
+PREPARATION_PER_PIXEL = 13
+# Per pixel of the model: two running sums, the mean and the comparison with it.
+THRESHOLD_PER_PIXEL = 20
+# Per pixel: the 3 x 3 Gaussian filter of the models saved without "denoise".
+BLUR_PER_PIXEL = 10
+# Per pixel and neighbour of the bilateral filter: a difference, the product of the
+# two weights, the product with the pixel and two sums. The weights come from tables.
+BILATERAL_PER_NEIGHBOUR = 5
+# Per pixel of CLAHE: a count, then 6 products and 3 sums between four tables.
+CLAHE_PER_PIXEL = 10
+# Per tile of CLAHE: the 256 counts are clipped, shared and added up.
+CLAHE_PER_TILE = 768
+# Per pixel: the two products and the difference of the unsharp masking.
+UNSHARP_PER_PIXEL = 3
 # Per pixel of the model: two running sums, the mean, the spread and the division.
 CONTRAST_PER_PIXEL = 20
 # Per pixel of the model: the two slopes of the Sobel filter and their length.
@@ -98,12 +112,31 @@ def box_operations(config: dict) -> int:
     return 2 * BOX_VALUES * model["neck_channels"] * model["max_detections"]
 
 
+def noise_operations(steps: dict | None) -> int:
+    """Count the operations per pixel of the noise removal (see "preprocess.py")."""
+    taps: int = 0
+    neighbours: int = 0
+
+    if not steps:
+        return BLUR_PER_PIXEL
+    taps = 2 * math.ceil(3 * steps["sigma_blur"]) + 1
+    neighbours = len(circle_offsets(max(steps["diameter"] // 2, 1)))
+    # The bilateral filter ends with one division. The Gaussian filter needs "taps"
+    # products and "taps - 1" sums, for the rows and then for the columns.
+    return BILATERAL_PER_NEIGHBOUR * neighbours + 1 + 2 * (2 * taps - 1) + UNSHARP_PER_PIXEL
+
+
 def cleaning_operations(settings: dict) -> int:
     """Count the operations of the cleaning, and of the reduction which follows it."""
     size: int = cleaning_size(settings)
     reduction: int = size * size if settings.get("detail", 1) > 1 else 0
+    contrast: dict = settings.get("clahe")
+    total: int = (PREPARATION_PER_PIXEL + noise_operations(settings.get("denoise"))) * size * size
 
-    return PREPARATION_PER_PIXEL * size * size + reduction
+    total += THRESHOLD_PER_PIXEL * settings["input_size"] ** 2
+    if contrast:
+        total += CLAHE_PER_PIXEL * size * size + CLAHE_PER_TILE * contrast["tiles"] ** 2
+    return total + reduction
 
 
 def view_operations(settings: dict) -> int:
