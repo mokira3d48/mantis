@@ -34,15 +34,19 @@ def fit_size(width: int, height: int, size: int) -> tuple:
     return scale, max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def read_grey(path: str, size: int) -> Image.Image:
-    """Open a picture in grey levels and resize it to fit inside the square."""
+def read_grey(path: str, size: int, widen: float = 1.0) -> Image.Image:
+    """Open a picture in grey levels and resize it to fit inside the square.
+
+    "widen" stretches the width first. It is only used by the training, for the
+    pictures which were squashed (see "widening" in "augment.py").
+    """
     image: Image.Image = Image.open(path)
     new_size: tuple = ()
 
     # A JPEG file can be decoded directly at a smaller size, which saves time.
     image.draft("L", (size, size))
     image = image.convert("L")
-    new_size = fit_size(image.width, image.height, size)[1:]
+    new_size = fit_size(round(image.width * widen), image.height, size)[1:]
     return image.resize(new_size, Image.BILINEAR)
 
 

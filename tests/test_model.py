@@ -9,7 +9,8 @@ import yaml
 from architecture import describe_model
 from complexity import LIMIT, count_operations
 from decode import boxes_at, find_peaks
-from losses import build_targets, compute_loss, encode_boxes, focal_loss, heat_target
+from losses import (build_targets, compute_loss, encode_boxes, focal_loss, heat_target,
+                    spread_cells)
 from model import build_model, fuse_model
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -196,3 +197,23 @@ def test_the_leak_comes_from_the_settings() -> None:
     model: torch.nn.Module = build_model(config)
 
     assert model.classifier[1].negative_slope == 0.2
+
+
+def test_the_neighbours_of_a_centre_learn_the_same_box() -> None:
+    """Each neighbour cell gives the same centre as the true cell."""
+    targets: dict = build_targets([torch.tensor([[21.0, 40.0, 63.0, 101.0]])], 32)
+    spread: dict = spread_cells(targets, 1, 32)
+    centres: torch.Tensor = spread["cells"] + spread["offset"]
+    alone: dict = spread_cells(targets, 0, 32)
+
+    assert len(spread["cells"]) == 9
+    assert torch.allclose(centres, (targets["cells"] + targets["offset"]).expand(9, 2))
+    assert spread["weight"].max() == 1 and spread["weight"].min() > 0
+    assert torch.equal(alone["cells"], targets["cells"]) and alone["weight"].tolist() == [1.0]
+
+
+def test_a_neighbour_outside_the_map_is_left_out() -> None:
+    """A character in a corner has only the neighbours which exist."""
+    targets: dict = build_targets([torch.tensor([[0.0, 0.0, 6.0, 6.0]]), torch.zeros(0, 4)], 32)
+
+    assert len(spread_cells(targets, 1, 32)["cells"]) == 4

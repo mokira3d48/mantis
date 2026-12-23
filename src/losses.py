@@ -69,9 +69,41 @@ def focal_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     return -total.sum() / centre.sum().clamp(min=1)
 
 
-def cell_loss(values: torch.Tensor, truth: torch.Tensor) -> torch.Tensor:
-    """Compute the L1 loss of one pair of numbers read at the true centres."""
-    return (values - truth).abs().sum() / max(1, len(values))
+def spread_cells(targets: dict, radius: int, side: int) -> dict:
+    """Give the cells around every centre, which also learn the box of this centre.
+
+        . . . . .
+        . o o o .      With a radius of 1, the centre "X" and its 8 neighbours
+        . o X o .      "o" learn the same box. A neighbour counts less.
+        . o o o .
+        . . . . .      The model often finds a centre one cell aside, and the
+                       box which it reads there must still be right.
+
+    With a radius of 0, only the true centres learn.
+    """
+    steps: torch.Tensor = torch.arange(-radius, radius + 1, device=targets["cells"].device)
+    moves: torch.Tensor = torch.cartesian_prod(steps, steps).reshape(-1, 2)
+    cells: torch.Tensor = (targets["cells"][:, None] + moves).reshape(-1, 2)
+    inside: torch.Tensor = ((cells >= 0) & (cells < side)).all(dim=1)
+    near: torch.Tensor = torch.exp(-(moves**2).sum(dim=1) / 1.28)
+    spread: dict = {
+        "rows": targets["rows"].repeat_interleave(len(moves)),
+        "cells": cells,
+        # Seen from a neighbour, the true centre is one step further.
+        "offset": (targets["offset"][:, None] - moves).reshape(-1, 2),
+        "size": targets["size"].repeat_interleave(len(moves), dim=0),
+        "weight": near.repeat(len(targets["cells"])),
+    }
+
+    return {name: value[inside] for name, value in spread.items()}
+
+
+def cell_loss(values: torch.Tensor, truth: torch.Tensor,
+              weights: torch.Tensor) -> torch.Tensor:
+    """Compute the weighted L1 loss of one pair of numbers read at some cells."""
+    errors: torch.Tensor = (values - truth).abs() * weights[:, None]
+
+    return errors.sum() / weights.sum().clamp(min=1)
 
 
 def jitter_boxes(boxes: torch.Tensor, amount: float) -> torch.Tensor:
@@ -105,14 +137,20 @@ def class_loss(model: torch.nn.Module, features: torch.Tensor, batch: dict,
 
 
 def compute_loss(model: torch.nn.Module, outputs: dict, batch: dict, config: dict) -> tuple:
-    """Give the weighted total loss and each of its four parts."""
+    """Give the weighted total loss and each of its four parts.
+
+    The neighbours of a centre learn its box during the training only, so the
+    validation errors stay those of the true centres.
+    """
     side: int = outputs["heat"].shape[-1]
     targets: dict = build_targets(batch["boxes"], side, batch["images"].shape[-1] // side)
-    sizes, offsets = model.read_boxes(outputs["local"], targets["rows"], targets["cells"])
+    radius: int = config["train"]["loss"].get("box_radius", 0) if model.training else 0
+    places: dict = spread_cells(targets, radius, side)
+    sizes, offsets = model.read_boxes(outputs["local"], places["rows"], places["cells"])
     parts: dict = {
         "heat": focal_loss(outputs["heat"], targets["heat"]),
-        "size": cell_loss(sizes, targets["size"]),
-        "offset": cell_loss(offsets, targets["offset"]),
+        "size": cell_loss(sizes, places["size"], places["weight"]),
+        "offset": cell_loss(offsets, places["offset"], places["weight"]),
         "class": class_loss(model, outputs["features"], batch, config["train"]["loss"]),
     }
     total: torch.Tensor = sum(config["train"]["loss"][name] * value for name, value in parts.items())

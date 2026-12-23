@@ -5,8 +5,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from augment import widening
 from config import load_config
-from dataset import build_loader, split_by_source, split_test_set
+from dataset import CharDataset, build_loader, split_by_source, split_test_set
 from filtering import filter_folder
 from labels import parse_line, read_label
 
@@ -68,3 +69,27 @@ def test_training_pictures_change(toy_config_file: Path, toy_root: Path) -> None
     dataset = build_loader(paths, config, True).dataset
 
     assert not np.array_equal(dataset[0]["image"].numpy(), dataset[0]["image"].numpy())
+
+
+def test_a_squashed_picture_is_widened_until_its_characters_look_natural() -> None:
+    """In a square picture, characters of width / height 0.25 are widened 2.6 times."""
+    label: np.ndarray = np.array([[0, 0.1, 0.3, 0.15, 0.5], [1, 0.4, 0.3, 0.45, 0.5]])
+
+    assert widening(label, 640, 640, 0.65) == pytest.approx(2.6)
+    # The same boxes in a wide picture are already natural, and nothing is narrowed.
+    assert widening(label, 1920, 640, 0.65) == 1.0
+    # A very narrow file is widened 5 times at most.
+    assert widening(label, 100, 640, 0.65) == 5.0
+    assert widening(label, 640, 640, None) == 1.0
+    assert widening(label[:0], 640, 640, 0.65) == 1.0
+
+
+def test_only_the_training_widens_its_pictures(toy_config_file: Path, toy_root: Path) -> None:
+    """The final machine has no boxes, so the validation keeps the pictures."""
+    paths: list = sorted((toy_root / "train" / "images").iterdir())
+    wanted: tuple = ("data.augment.character_shape=0.65",)
+    config: dict = load_config(str(toy_config_file), wanted)
+    training: CharDataset = CharDataset(paths, config, True)
+
+    assert max(training.widen) > 1.5 and min(training.widen) >= 1.0
+    assert set(CharDataset(paths, config, False).widen) == {1.0}

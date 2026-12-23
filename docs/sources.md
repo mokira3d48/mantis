@@ -74,6 +74,8 @@ We use only the **ideas** of these works. We copied no code and no text from the
 | A layer is widened without changing its answers. | Chen, Goodfellow and Shlens, *Net2Net*, 2015, arXiv:1511.05641. | `src/transfer.py` |
 | A neuron which never fires gets new numbers, and nothing listens to it at first. | Sokar and others, *The Dormant Neuron Phenomenon in Deep Reinforcement Learning*, 2023, arXiv:2302.12902. | `src/transfer.py` |
 | Some neurons are switched off at random during the training (dropout). | Srivastava and others, *Dropout: A Simple Way to Prevent Neural Networks from Overfitting*, 2014. | `src/model.py` |
+| A silent neuron still passes a small share of its number (leaky ReLU). | Maas, Hannun and Ng, *Rectifier Nonlinearities Improve Neural Network Acoustic Models*, 2013. | `src/model.py` |
+| Several cells around a centre learn its box, so the training is faster. We use the idea in a simpler form. | Liu and others, *Training-Time-Friendly Network for Real-Time Object Detection*, 2020, arXiv:1909.00700. | `src/losses.py` |
 | The mAP is measured as for COCO. | Lin and others, *Microsoft COCO*, 2014, arXiv:1405.0312. | `src/metrics.py` |
 
 The project also follows its own documents, which are [context.md](context.md) and [specs.md](specs.md).

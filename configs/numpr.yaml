@@ -38,9 +38,15 @@ data:
 
   augment:
     # These values change the training pictures, so the model meets many situations.
-    scale: [0.55, 1.15]
-    # Most NumPR training pictures were squashed into squares, so they are widened.
-    stretch: [1.0, 3.5]
+    # The zoom. With these values, the characters have about the height of those
+    # of the test pictures.
+    scale: [0.75, 1.3]
+    # Most NumPR training pictures were squashed into squares. Each one is first
+    # widened until the width of its characters is this share of their height,
+    # as in the test pictures. null switches this off.
+    character_shape: 0.65
+    # Then every picture is widened or narrowed a little, at random.
+    stretch: [0.75, 1.35]
     rotation: 18.0
     shear: 8.0
     brightness: 0.2
@@ -104,7 +110,9 @@ train:
 
   # The smooth copy of the model (EMA), which is the one validated and saved.
   ema:
-    decay: 0.998
+    # A lower value follows the model more closely, so the scores of the first
+    # epochs are not late. 0.998 averages about 3 epochs, 0.995 about 1.
+    decay: 0.995
 
   loss:
     # The weight of each of the four errors in the total.
@@ -116,6 +124,9 @@ train:
     box_jitter: 0.1
     # A small doubt is kept on each true name, so the model is not too sure.
     label_smoothing: 0.05
+    # The cells around each centre also learn its box: 1 means the 8 neighbours.
+    # It gives more exact boxes. 0 switches it off.
+    box_radius: 1
 
   checkpoint:
     # true continues the training saved in the output folder. When that folder holds
@@ -143,4 +154,4 @@ eval:
   epoch_pictures: 12
 
 output:
-  folder: runs/numpr_128
+  folder: runs/numpr_128_natural

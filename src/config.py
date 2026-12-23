@@ -50,6 +50,22 @@ def check_data(data: dict) -> None:
         raise ValueError("The setting data.filter.keep_empty must be true or false.")
 
 
+def check_learning(data: dict, loss: dict) -> None:
+    """Check the two settings which help the model to learn faster.
+
+    Both can be left out, which switches them off.
+    """
+    shape: object = data["augment"].get("character_shape")
+    radius: object = loss.get("box_radius", 0)
+
+    if shape is not None and (type(shape) not in (int, float) or shape <= 0):
+        raise ValueError("The setting data.augment.character_shape must be null or a "
+                         "number above 0.")
+    if type(radius) is not int or radius < 0:
+        raise ValueError("The setting train.loss.box_radius must be a whole number which "
+                         "is 0 or more.")
+
+
 def check_classifier(model: dict) -> None:
     """Check the settings of the classifier, which have their own section."""
     classifier: object = model.get("classifier")
@@ -165,6 +181,7 @@ def load_config(path: str, overrides: tuple = ()) -> dict:
     check_data(config["data"])
     check_classifier(config["model"])
     check_train(config["train"])
+    check_learning(config["data"], config["train"]["loss"])
     check_rotation(config["train"]["checkpoint"])
     check_split(config["data"])
     config["data"]["class_names"] = read_class_names(

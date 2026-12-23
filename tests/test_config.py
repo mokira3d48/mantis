@@ -167,3 +167,12 @@ def test_a_wrong_leak_is_refused(toy_config_file: Path, value: str) -> None:
     """The leak is a small share of the number of a neuron."""
     with pytest.raises(ValueError, match="model.classifier.leak"):
         load_config(str(toy_config_file), (f"model.classifier.leak={value}",))
+
+
+@pytest.mark.parametrize("change", ["data.augment.character_shape=0",
+                                    "data.augment.character_shape=wide",
+                                    "train.loss.box_radius=-1", "train.loss.box_radius=1.5"])
+def test_a_wrong_learning_help_is_refused(toy_config_file: Path, change: str) -> None:
+    """The shape of the characters and the radius are checked at the start."""
+    with pytest.raises(ValueError, match=change.split("=")[0].split(".")[-1]):
+        load_config(str(toy_config_file), (change,))

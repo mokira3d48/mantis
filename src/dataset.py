@@ -17,7 +17,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
 from augment import (change_light, clip_boxes, lose_details, random_matrix,
-                     transform_boxes, warp_image)
+                     transform_boxes, warp_image, widening)
 from filtering import filter_folder
 from labels import label_path, read_label
 from preprocess import (cleaning_size, extract_ink, prepare_picture, read_grey, shrink,
@@ -69,6 +69,17 @@ def split_test_set(data: dict) -> tuple:
     return final, validation
 
 
+def widening_of(path: Path, label: np.ndarray, shape: float | None) -> float:
+    """Tell how many times one training picture must be widened.
+
+    Only the head of the file is read, which gives the size of the picture.
+    """
+    if not shape:
+        return 1.0
+    with Image.open(path) as image:
+        return widening(label, *image.size, shape)
+
+
 class CharDataset(Dataset):
     """Give cleaned pictures with the boxes and the classes of their characters."""
 
@@ -82,6 +93,10 @@ class CharDataset(Dataset):
         self.settings = config["data"]["preprocess"]
         self.augment = {**config["data"]["augment"], "size": cleaning_size(self.settings)}
         self.labels = [read_label(label_path(path)) for path in self.paths]
+        # Only the training widens the pictures: the final machine has no boxes.
+        shape: float | None = self.augment.get("character_shape") if training else None
+        self.widen = [widening_of(path, label, shape)
+                      for path, label in zip(self.paths, self.labels)]
 
     def __len__(self) -> int:
         """Give the number of pictures."""
@@ -111,7 +126,8 @@ class CharDataset(Dataset):
         of its sides can be shorter than the square. The views are full squares of
         the size of the model, and the boxes are given in their pixels.
         """
-        image: Image.Image = read_grey(self.paths[index], cleaning_size(self.settings))
+        image: Image.Image = read_grey(self.paths[index], cleaning_size(self.settings),
+                                       self.widen[index])
         label: np.ndarray = self.labels[index]
         boxes: np.ndarray = label[:, 1:] * np.array(image.size * 2, dtype=np.float32)
         classes: np.ndarray = label[:, 0].astype(np.int64)

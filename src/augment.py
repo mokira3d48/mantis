@@ -13,6 +13,36 @@ import numpy as np
 from PIL import Image
 
 
+# A squashed picture is widened at most this many times.
+WIDEST = 5.0
+
+
+def widening(label: np.ndarray, width: int, height: int, shape: float | None) -> float:
+    """Tell how many times a training picture must be widened.
+
+    Most NumPR training pictures were squashed into squares, so their characters
+    are very narrow. The boxes of a picture tell how narrow they are:
+
+        squashed                    widened 2.5 times
+        +----------+                +-------------------------+
+        | || || || |     --->       |  [ ]     [ ]     [ ]    |
+        +----------+                +-------------------------+
+        width / height = 0.26       width / height = 0.65
+
+    "label" has one line per character: class, left, top, right and bottom, with
+    values between 0 and 1. "width" and "height" are those of the picture file.
+    "shape" is the wanted width / height of a character, and null changes nothing.
+    A picture is never made narrower.
+    """
+    ratios: np.ndarray = np.empty(0)
+
+    if not shape or len(label) == 0:
+        return 1.0
+    ratios = (label[:, 3] - label[:, 1]) * width
+    ratios = ratios / np.maximum((label[:, 4] - label[:, 2]) * height, 1e-6)
+    return float(np.clip(shape / max(float(np.median(ratios)), 1e-6), 1.0, WIDEST))
+
+
 def linear_part(rng: np.random.Generator, settings: dict, fit: tuple) -> np.ndarray:
     """Draw a random turn, shear, stretch and zoom as a 2 x 2 matrix.
 
