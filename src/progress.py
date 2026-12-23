@@ -13,6 +13,13 @@
       mAP@0.5         ...
     speed           prepare    model   decode      fps
       training        ...
+
+    at the end of a final test, two tables of the same form
+
+    measures           test      gap    valid      "gap" is the test minus
+      mAP@0.5         ...                          the validation
+    speed           prepare    model   decode      fps
+      test            ...
 """
 
 from tqdm import tqdm
@@ -25,6 +32,11 @@ LOSSES = (("loss", "total"), ("heat", "heat"), ("size", "size"), ("offset", "off
 # The names of the measures, and the titles of their lines.
 MEASURES = (("map50", "mAP@0.5"), ("map50_95", "mAP@0.5:0.95"), ("precision", "precision"),
             ("recall", "recall"), ("f1", "F1"))
+# The keys of the speed in a row of history, and the titles of their lines.
+EPOCH_SIDES = (("train", "training"), ("val", "validation"))
+TEST_SIDES = (("test", "test"),)
+MEASURE_TITLES = f"{'measures':<16}{'now':>9}{'change':>9}{'best':>9}"
+TEST_TITLES = f"{'measures':<16}{'test':>9}{'gap':>9}{'valid':>9}"
 BAR_SHAPE = ("{desc:<19} {percentage:3.0f}%|{bar:10}| {n_fmt}/{total_fmt} "
              "[{elapsed}<{remaining}{postfix}]")
 
@@ -76,17 +88,17 @@ def format_time(milliseconds: float) -> str:
     return f"{milliseconds:.1f} ms" if milliseconds else "-"
 
 
-def speed_table(row: dict) -> list:
+def speed_table(row: dict, sides: tuple) -> list:
     """Give the time of one picture in each part, and the speed of the whole.
 
-    These are the means of the epoch. The training has no decoding.
+    These are means over all the pictures. The training has no decoding.
     """
     lines: list = [f"{'speed':<16}" + "".join(f"{part:>9}" for part in PARTS) + f"{'fps':>9}"]
     side: str = ""
     title: str = ""
     times: str = ""
 
-    for side, title in (("train", "training"), ("val", "validation")):
+    for side, title in sides:
         times = "".join(f"{format_time(row[f'{side}_{part}_ms']):>9}" for part in PARTS)
         lines.append(f"  {title:<14}{times}{row[f'{side}_fps']:>9.1f}")
     return lines
@@ -99,6 +111,37 @@ def measure_line(history: list, name: str, title: str) -> str:
     best: dict = max(history, key=lambda row: row[name])
 
     return f"  {title:<14}{value:>9.3f}{change:>9}{best[name]:>9.3f}   (epoch {best['epoch']})"
+
+
+def gap_line(test: dict, validation: dict, name: str, title: str) -> str:
+    """Give one measure of a final test, its gap and the value of the validation.
+
+    The gap is computed from the numbers as they are shown, so that the three
+    columns always agree. An empty "validation" leaves a "-" in two columns.
+    """
+    value: float = round(test[name], 3)
+    gap: float = 0.0
+
+    if not validation:
+        return f"  {title:<14}{value:>9.3f}{'-':>9}{'-':>9}"
+    gap = value - round(validation[name], 3)
+    return (f"  {title:<14}{value:>9.3f}{gap:>+9.3f}{validation[name]:>9.3f}"
+            f"   (epoch {validation['epoch']})")
+
+
+def final_report(report: dict, validation: dict) -> str:
+    """Write the tables which are shown at the end of a final test.
+
+    "report" holds the measures and the speed of the test. "validation" holds
+    the measures of the validation of the best model, and its epoch.
+
+        test = the test     valid = the validation     gap = test - valid
+    """
+    speed: dict = {f"test_{name}": value for name, value in report["speed"].items()}
+    lines: list = [TEST_TITLES]
+
+    lines += [gap_line(report, validation, name, title) for name, title in MEASURES]
+    return "\n".join(lines + speed_table(speed, TEST_SIDES))
 
 
 def epoch_report(history: list, epochs: int) -> str:
@@ -114,7 +157,7 @@ def epoch_report(history: list, epochs: int) -> str:
                    f"{end} The learning rate is {row['learning_rate']:.2e}."]
 
     lines += loss_table(row)
-    lines.append(f"{'measures':<16}{'now':>9}{'change':>9}{'best':>9}")
+    lines.append(MEASURE_TITLES)
     lines += [measure_line(history, name, title) for name, title in MEASURES]
-    lines += speed_table(row)
+    lines += speed_table(row, EPOCH_SIDES)
     return "\n".join(lines)

@@ -6,6 +6,9 @@
     best.pt + test pictures --> measures --> test/report.json
                                          --> curves, confusion matrix, examples
 
+The end of a test shows tables of the same form as those of an epoch: "valid" is
+the validation of the best model, and "gap" is the test minus it.
+
 Only the test pictures which the validation did not use are read here. They
 must never be used to choose settings: they only tell how good the model is.
 """
@@ -27,6 +30,7 @@ from engine import collect
 from metrics import confusion_matrix, evaluate
 from model import build_model, fuse_model
 from plots import draw_example, plot_class_ap, plot_confusion, plot_pr_curve
+from progress import final_report
 from samples import draw_samples
 
 SUMMARY_NAMES = ("map50", "map50_95", "precision", "recall", "f1")
@@ -37,7 +41,7 @@ def parse_arguments(words: list | None = None) -> argparse.Namespace:
     """Read the options given on the command line."""
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Test the detector.")
 
-    parser.add_argument("--config", default="configs/numpr.yaml", help="The settings file.")
+    parser.add_argument("-c", "--config", default="configs/numpr.yaml", help="The settings file.")
     parser.add_argument("--weights", help="The model to test (best.pt by default).")
     parser.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
                         help="Change one setting of the file.")
@@ -92,7 +96,7 @@ def measure(predictions: list, truths: list, config: dict, folder: Path) -> dict
 def save_examples(paths: list, predictions: list, config: dict, folder: Path) -> None:
     """Draw the boxes on a few pictures spread over the whole test set."""
     count: int = min(config["eval"]["examples"], len(paths))
-    settings: dict = {**config["eval"], "input_size": config["data"]["preprocess"]["input_size"]}
+    settings: dict = {**config["eval"], **config["data"]["preprocess"]}
     index: int = 0
     chosen: int = 0
 
@@ -113,6 +117,18 @@ def prepare_test(config: dict, folder: Path) -> DataLoader:
     return loader
 
 
+def best_validation(folder: Path, weights: Path) -> dict:
+    """Give the measures of the validation of the best model, with its epoch.
+
+    The best model is "best.pt" of the output folder, or the tested file when the
+    folder has none. A checkpoint holds no measure, so the result is then empty.
+    """
+    path: Path = folder / "best.pt"
+    state: dict = load_file(path if path.is_file() else weights)
+
+    return {"epoch": state["epoch"], **state["metrics"]} if "metrics" in state else {}
+
+
 def run_test(config: dict, weights: Path) -> dict:
     """Test a saved model on the test pictures and write the report."""
     model, config = load_model(weights, config)
@@ -121,17 +137,16 @@ def run_test(config: dict, weights: Path) -> dict:
     values, predictions, truths = collect(model, loader, config, "Test")
     report: dict = {"weights": str(weights), **measure(predictions, truths, config, folder)}
     paths: list = loader.dataset.paths
+    epoch: int = load_file(weights).get("epoch", 0)
+    best: dict = best_validation(folder.parent, weights)
 
     report["speed"] = {name: round(values[name], 2) for name in SPEED_NAMES}
     report["operations"] = count_operations(config)
     save_examples([str(path) for path in paths], predictions, config, folder)
     (folder / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    logger.info(
-        f"On the test pictures, the mAP@0.5 is {report['map50']:.3f}, the mAP@0.5:0.95 is "
-        f"{report['map50_95']:.3f}, the precision is {report['precision']:.3f} and the "
-        f"recall is {report['recall']:.3f}."
-    )
-    logger.info(f"The whole chain processed {values['fps']:.0f} pictures per second.")
+    logger.info(f"The results of the final test of the model of epoch {epoch}, on "
+                f"{report['pictures']} pictures, follow.\n"
+                f"{final_report(report, best)}")
     return report
 
 

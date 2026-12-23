@@ -6,8 +6,9 @@ from PIL import Image
 
 from augment import (change_light, clip_boxes, lose_details, random_matrix,
                      transform_boxes, warp_image)
-from preprocess import (box_mean, edge_strength, extract_ink, fit_size, gaussian_blur,
-                        local_contrast, pad_to_square, prepare_picture)
+from preprocess import (box_mean, edge_strength, extract_ink, fit_size, frame_for, frame_of,
+                        gaussian_blur, local_contrast, move_boxes, pad_to_square,
+                        prepare_picture)
 
 SETTINGS = {"threshold": True, "window": 15, "offset": 0.05}
 CHANGES = {"scale": [0.4, 1.0], "stretch": [0.8, 1.2], "rotation": 15, "shear": 5, "size": 128}
@@ -55,11 +56,37 @@ def test_without_threshold_dark_means_more_ink() -> None:
     assert np.allclose(extract_ink(grey, {**SETTINGS, "threshold": False}), 0.75)
 
 
-def test_padding_fills_with_paper() -> None:
-    """The part outside the picture holds no ink."""
+def test_the_picture_has_margins_all_around() -> None:
+    """The picture is in the middle, and the margins hold no ink."""
     canvas: np.ndarray = pad_to_square(np.ones((2, 4), dtype=np.float32), 6)
 
     assert canvas.shape == (6, 6) and canvas.sum() == 8
+    assert canvas[2:4, 1:5].all()
+
+
+@pytest.mark.parametrize("width", [40, 41, 63, 64])
+@pytest.mark.parametrize("detail", [1, 2])
+def test_the_frame_tells_where_the_picture_is(width: int, detail: int) -> None:
+    """The frame follows the same rule as the margins of the square."""
+    settings: dict = {"input_size": 32, "detail": detail}
+    ink: np.ndarray = np.ones((20 * detail, width * detail // 2), dtype=np.float32)
+    canvas: np.ndarray = pad_to_square(ink, 32 * detail, step=detail)
+    left, top = frame_of(ink.shape, settings)[:2].astype(int)
+
+    assert canvas[top * detail, left * detail] == 1 and canvas.sum() == ink.size
+    assert canvas[: top * detail].sum() == 0 and canvas[:, : left * detail].sum() == 0
+
+
+def test_boxes_move_from_one_frame_to_another() -> None:
+    """A widened reading gives its boxes back to the first square."""
+    # A square file of 640 pixels, as it is and then widened 2.5 times.
+    first: np.ndarray = frame_for(640, 640, {"input_size": 128})
+    wide: np.ndarray = frame_for(1600, 640, {"input_size": 128})
+    box: np.ndarray = np.array([[32.0, wide[1], 64.0, wide[1] + wide[3]]])
+
+    assert wide.tolist() == [0, 38, 128, 51]
+    assert np.allclose(move_boxes(box, wide, first), [[32, 0, 64, 128]])
+    assert move_boxes(np.empty((0, 4)), wide, first).shape == (0, 4)
 
 
 def test_boxes_follow_a_zoom_and_a_move() -> None:
@@ -146,4 +173,5 @@ def test_each_view_is_one_layer_with_nothing_outside_the_picture() -> None:
     views: np.ndarray = prepare_picture(picture, settings)
 
     assert views.shape == (3, 32, 32) and views.dtype == np.float32
-    assert not views[:, 16:].any() and views[:, :16].any(axis=(1, 2)).all()
+    assert not views[:, :8].any() and not views[:, 24:].any()
+    assert views[:, 8:24].any(axis=(1, 2)).all()

@@ -144,7 +144,7 @@ def draw_samples(dataset: CharDataset, config: dict, folder: Path, group: str) -
     if count < 1:
         return
     samples = take_samples(dataset, count)
-    framed = [(name, shrink(pad_to_square(grey, large, np.nan), detail), boxes, classes)
+    framed = [(name, shrink(pad_to_square(grey, large, np.nan, detail), detail), boxes, classes)
               for name, grey, _, boxes, classes in samples]
     plot_sheet(framed, GREY_COLOURS, names,
                f"{group}: framed in {size} x {size} pixels, before the cleaning\n"

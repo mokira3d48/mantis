@@ -1,12 +1,14 @@
 """Draw the curves of the training, the renders of the best epochs and the final test.
 
     history rows       --> losses.png, scores.png, learning_rate.png
-    validation results --> renders/epoch_001/pictures.jpg, pr_curve.png,
+    validation results --> renders/epoch_001/pictures/, pr_curve.png,
                            class_ap.png, confusion.png
     test results       --> pr_curve.png, class_ap.png, confusion.png, examples/
+
+A picture with its boxes is written at the size of its file: nothing is resized,
+and no border or title is added.
 """
 
-import math
 from pathlib import Path
 
 import matplotlib
@@ -16,11 +18,10 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.patches import Rectangle
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from metrics import confusion_matrix
-from preprocess import fit_size
+from preprocess import frame_for, move_boxes
 
 LOSS_NAMES = {"loss": "total", "heat": "centres", "size": "sizes",
               "offset": "corrections", "class": "names"}
@@ -130,85 +131,130 @@ def plot_confusion(matrix: np.ndarray, names: list, path: Path) -> None:
     save_figure(figure, path)
 
 
-def draw_box(axis: plt.Axes, box: np.ndarray, text: str) -> None:
-    """Draw one box with its name above it."""
-    width: float = box[2] - box[0]
-    height: float = box[3] - box[1]
+def pen_sizes(image: Image.Image) -> tuple:
+    """Give the width of the lines and the size of the letters which suit a picture."""
+    side: int = max(image.size)
 
-    axis.add_patch(Rectangle(box[:2], width, height, fill=False, color="red", linewidth=1.5))
-    axis.text(box[0], box[1], text, color="black", backgroundcolor="yellow", fontsize=8,
-              va="bottom")
+    return max(1, round(side / 320)), min(max(round(side / 40), 9), 48)
+
+
+def tag_top(box: list, tall: int, height: int) -> float:
+    """Choose where the name of a box goes: above it, else below it, else inside."""
+    if box[1] >= tall:
+        return box[1] - tall
+    if box[3] + tall <= height:
+        return box[3]
+    return box[1]
+
+
+def draw_tag(image: Image.Image, box: list, texts: tuple) -> None:
+    """Write the name of a box in black on yellow.
+
+    "texts" goes from the longest to the shortest. The first one which is not
+    wider than the box is written, and the last one otherwise.
+    """
+    pen: ImageDraw.ImageDraw = ImageDraw.Draw(image)
+    font: ImageFont.FreeTypeFont = ImageFont.load_default(pen_sizes(image)[1])
+    text: str = next((one for one in texts if pen.textlength(one, font=font) <= box[2] - box[0]),
+                     texts[-1])
+    right, bottom = pen.textbbox((0, 0), text, font=font)[2:]
+    left: float = max(0, min(box[0], image.width - right - 1))
+    top: float = tag_top(box, bottom + 1, image.height)
+
+    pen.rectangle([left, top, left + right, top + bottom], fill="yellow")
+    pen.text((left, top), text, fill="black", font=font)
+
+
+def draw_boxes(image: Image.Image, boxes: np.ndarray, texts: list, colour: str,
+               thickness: int) -> None:
+    """Draw boxes, given in pixels of the picture, on the picture itself.
+
+    "texts" gives the possible names of each box (see "draw_tag"). A box without
+    any name is drawn alone.
+    """
+    pen: ImageDraw.ImageDraw = ImageDraw.Draw(image)
+    box: list = []
+    choices: tuple = ()
+
+    for box, choices in zip(boxes.tolist(), texts):
+        pen.rectangle(box, outline=colour, width=thickness)
+        if choices:
+            draw_tag(image, box, choices)
+
+
+def save_picture(image: Image.Image, path: Path) -> None:
+    """Write a picture to a file, without changing its size."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(path, quality=95)
+
+
+def draw_found(picture: str, found: dict, path: Path) -> None:
+    """Draw boxes on the original picture, with their names and scores.
+
+    "found" holds "boxes" in pixels of the picture, "scores" and "names". The
+    score is left out when the box is too narrow for it.
+    """
+    image: Image.Image = Image.open(picture).convert("RGB")
+    texts: list = [(f"{name} {score:.2f}", name)
+                   for name, score in zip(found["names"], found["scores"])]
+
+    draw_boxes(image, found["boxes"], texts, "red", pen_sizes(image)[0])
+    save_picture(image, path)
 
 
 def draw_example(picture: str, prediction: dict, settings: dict, names: list, path: Path) -> None:
-    """Draw the found boxes on the original picture.
+    """Draw the sure boxes of a test picture on the original picture.
 
-    "settings" gives the side of the square and the minimum score to show.
+    The boxes of "prediction" are in the square of the model. "settings" gives
+    the framing of the pictures and the minimum score to show.
+    """
+    width, height = Image.open(picture).size
+    shown: np.ndarray = prediction["scores"] >= settings["score_threshold"]
+    boxes: np.ndarray = move_boxes(prediction["boxes"][shown],
+                                   frame_for(width, height, settings),
+                                   np.array([0, 0, width, height]))
+
+    draw_found(picture, {"boxes": boxes, "scores": prediction["scores"][shown],
+                         "names": [names[label] for label in prediction["labels"][shown]]}, path)
+
+
+def render_picture(picture: str, prediction: dict, truth: dict, config: dict,
+                   path: Path) -> None:
+    """Draw the truth and the sure boxes on one validation picture.
+
+    The true boxes are wide and green. The found boxes are thin and red, with
+    their names, and they are drawn on top. Boxes whose score is under
+    "eval.score_threshold" are hidden.
     """
     image: Image.Image = Image.open(picture).convert("RGB")
-    _, width, height = fit_size(image.width, image.height, settings["input_size"])
-    scale: np.ndarray = np.array([image.width / width, image.height / height] * 2)
-    figure, axis = plt.subplots(figsize=(5, 5 * image.height / image.width))
-    box: np.ndarray = np.empty(0)
-
-    axis.imshow(image)
-    for box, score, label in zip(*(prediction[key] for key in ("boxes", "scores", "labels"))):
-        if score >= settings["score_threshold"]:
-            draw_box(axis, box * scale, f"{names[label]} {score:.2f}")
-    axis.axis("off")
-    save_figure(figure, path)
-
-
-def draw_panel(axis: plt.Axes, picture: str, prediction: dict, truth: dict,
-               config: dict) -> None:
-    """Draw one picture with the truth and with what the model found.
-
-    The true boxes are green and dashed. The found boxes are red, with their
-    names. Boxes whose score is under "eval.score_threshold" are hidden.
-    """
-    names: list = config["data"]["class_names"]
-    image: Image.Image = Image.open(picture)
-    _, width, height = fit_size(image.width, image.height, config["data"]["preprocess"]["input_size"])
+    frame: np.ndarray = frame_for(*image.size, config["data"]["preprocess"])
+    target: np.ndarray = np.array([0, 0, *image.size])
     shown: np.ndarray = prediction["scores"] >= config["eval"]["score_threshold"]
-    scale: np.ndarray = np.empty(0)
-    box: np.ndarray = np.empty(0)
+    names: list = [(config["data"]["class_names"][label],) for label in prediction["labels"][shown]]
+    thickness: int = pen_sizes(image)[0]
 
-    # A small copy is enough on the screen, and it is drawn much faster.
-    image.thumbnail((480, 480))
-    scale = np.array([image.width / width, image.height / height] * 2)
-    axis.imshow(image.convert("RGB"))
-    for box in truth["boxes"] * scale:
-        axis.add_patch(Rectangle(box[:2], box[2] - box[0], box[3] - box[1], fill=False,
-                                 color="lime", linewidth=2.5, linestyle="--"))
-    for box, label in zip(prediction["boxes"][shown] * scale, prediction["labels"][shown]):
-        draw_box(axis, box, names[label])
-    axis.set_title(f"found {shown.sum()}, true {len(truth['boxes'])}", fontsize=10)
+    draw_boxes(image, move_boxes(truth["boxes"], frame, target), [()] * len(truth["boxes"]),
+               "lime", 2 * thickness + 1)
+    draw_boxes(image, move_boxes(prediction["boxes"][shown], frame, target), names, "red",
+               thickness)
+    save_picture(image, path)
 
 
-def plot_pictures(paths: list, found: tuple, config: dict, title: str, path: Path) -> None:
-    """Draw a sheet of validation pictures, four in each line.
+def render_pictures(paths: list, found: tuple, config: dict, folder: Path) -> None:
+    """Draw some validation pictures, each one in its own file.
 
     "found" holds the predictions and the truths of all the pictures. The same
     pictures are chosen every time, so that the progress can be seen.
     """
     predictions, truths = found
     count: int = min(config["eval"].get("epoch_pictures", 12), len(paths))
-    columns: int = min(4, count)
-    lines: int = math.ceil(count / columns)
-    figure, axes = plt.subplots(lines, columns, figsize=(4.5 * columns, 3.4 * lines),
-                                squeeze=False)
     index: int = 0
     chosen: int = 0
 
-    for axis in axes.flat:
-        axis.axis("off")
     for index in range(count):
         chosen = index * len(paths) // count
-        draw_panel(axes.flat[index], str(paths[chosen]), predictions[chosen], truths[chosen],
-                   config)
-    figure.suptitle(f"{title}\nGreen dashed boxes are the truth. "
-                    "Red boxes are what the model found.")
-    save_figure(figure, path)
+        render_picture(str(paths[chosen]), predictions[chosen], truths[chosen], config,
+                       folder / f"{index:03d}.jpg")
 
 
 def render_epoch(paths: list, found: tuple, summary: dict, config: dict, epoch: int) -> None:
@@ -219,11 +265,10 @@ def render_epoch(paths: list, found: tuple, summary: dict, config: dict, epoch: 
     folder: Path = Path(config["output"]["folder"]) / "renders" / f"epoch_{epoch:03d}"
     names: list = config["data"]["class_names"]
     threshold: float = config["eval"]["score_threshold"]
-    title: str = f"Epoch {epoch}, validation: mAP@0.5 = {summary['map50']:.3f}"
 
     if config["eval"].get("epoch_pictures", 12) < 1:
         return
-    plot_pictures(paths, found, config, title, folder / "pictures.jpg")
+    render_pictures(paths, found, config, folder / "pictures")
     plot_pr_curve(summary["curve"], folder / "pr_curve.png")
     plot_class_ap(names, summary, folder / "class_ap.png")
     plot_confusion(confusion_matrix(*found, len(names), threshold), names,

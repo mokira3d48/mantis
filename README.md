@@ -529,7 +529,7 @@ On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 9
    |-- samples/               Some pictures as the model receives them, drawn at each start.
    |-- renders/
    |   |-- epoch_001/         The results of the first epoch, which is always the best so far.
-   |   |   |-- pictures.jpg   Validation pictures with their boxes.
+   |   |   |-- pictures/      Validation pictures with their boxes, at their own size.
    |   |   |-- confusion.png  Which characters are mistaken for others.
    |   |   |-- pr_curve.png   How precision changes when recall grows.
    |   |   `-- class_ap.png   The quality for each character.
@@ -571,7 +571,7 @@ The results are drawn only when the model beats its best score, so the newest fo
 
 *Figure 19. When the results are drawn. These scores are invented to show the rule.*
 
-To watch the model learn, open the file `pictures.jpg` of these folders one after the other. It shows the same validation pictures every time. Green dashed boxes are the true ones, and red boxes are those that the model found. The line above each picture counts both. The setting `eval.epoch_pictures` chooses the number of pictures, and 0 switches all these drawings off. Each drawing adds about 2 seconds and 0.4 MB.
+To watch the model learn, open the same file of the folder `pictures` in these folders one after the other. For example, `000.jpg` shows the same validation picture every time. Each file has the size of the original picture. Green boxes are the true ones, and red boxes are those that the model found, with their names. The setting `eval.epoch_pictures` chooses the number of pictures, and 0 switches all these drawings off.
 
 If the training stops before the end, you can continue it. Open [configs/numpr.yaml](configs/numpr.yaml) and change one setting.
 
@@ -613,6 +613,30 @@ When the training is finished, this command tests the best model on the test pic
 ```bash
 .venv/bin/python src/evaluate.py --config configs/numpr.yaml
 ```
+
+At the end, the screen shows two tables. They have the same form as those of an epoch. The numbers below are invented to show this form.
+
+```text
+measures             test      gap    valid
+  mAP@0.5           0.841   -0.009    0.850   (epoch 82)
+  mAP@0.5:0.95      0.509   -0.012    0.521   (epoch 82)
+  precision         0.948   +0.002    0.946   (epoch 82)
+  recall            0.911   +0.000    0.911   (epoch 82)
+  F1                0.929   +0.001    0.928   (epoch 82)
+speed             prepare    model   decode      fps
+  test             3.5 ms   1.3 ms   0.8 ms    178.2
+```
+
+The column `test` gives this test. The column `valid` gives the scores of the **validation** of the best model, `best.pt`, with its epoch. The column `gap` shows the difference between the two.
+
+```text
+gap     =   test         -   valid
+-0.009  =   0.841        -   0.850
+   ^
+   a minus sign: the test scores lower than the validation
+```
+
+The validation and the test use different pictures, so a small gap is normal.
 
 The results are written in `runs/numpr/test/`.
 

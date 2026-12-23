@@ -152,6 +152,17 @@ eval:
   # When an epoch beats the best score, this number of validation pictures is drawn
   # with their boxes, next to the graphs of that epoch. Write 0 to draw nothing.
   epoch_pictures: 12
+  # Most NumPR training pictures were squashed into squares, and such pictures may
+  # also arrive in use. A picture which is nearly square is therefore read twice:
+  # as it is, then widened. The reading of which the model is the surer is kept.
+  # The validation, the final test and "src/predict.py" all do this. Write
+  # "restore: null" to switch it off.
+  restore:
+    # The second reading is this many times wider.
+    widen: 2.5
+    # "Nearly square" means that the long side is at most this many times the
+    # short one.
+    square: 1.05
 
 output:
-  folder: runs/numpr_128_natural
+  folder: runs/numpr

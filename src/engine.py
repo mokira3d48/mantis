@@ -18,6 +18,7 @@ from decode import detect
 from losses import compute_loss
 from metrics import evaluate
 from progress import progress_bar, show_losses
+from reading import surer_reading
 from speed import Stopwatch
 
 
@@ -142,8 +143,9 @@ def collect_batch(model: torch.nn.Module, batch: dict, config: dict,
                   clock: Stopwatch) -> tuple:
     """Give the losses, the predictions and the truths of one batch.
 
-    The computation of the losses is not timed, because the final machine does
-    not need it.
+    A picture which may have been squashed is read a second time, as on the final
+    machine (see "reading.py"). The computation of the losses is not timed,
+    because the final machine does not need it.
     """
     outputs: dict = clock.measure("model", model, batch["images"])
     loss, parts = compute_loss(model, outputs, batch, config)
@@ -151,6 +153,8 @@ def collect_batch(model: torch.nn.Module, batch: dict, config: dict,
 
     found: list = clock.measure("decode", detect, model, outputs, config, clock)
 
+    found = [surer_reading(model, path, first, frame, config, clock)
+             for path, first, frame in zip(batch["paths"], found, batch["frames"])]
     clock.add_batch(batch)
     return values, found, truths_of(batch)
 

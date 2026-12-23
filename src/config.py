@@ -66,6 +66,24 @@ def check_learning(data: dict, loss: dict) -> None:
                          "is 0 or more.")
 
 
+def check_restore(evaluation: dict) -> None:
+    """Check the second reading of the pictures which may be squashed.
+
+    "eval.restore" can be left out or be null, which switches it off.
+    """
+    restore: object = evaluation.get("restore")
+    widen: object = restore.get("widen") if isinstance(restore, dict) else None
+    square: object = restore.get("square") if isinstance(restore, dict) else None
+
+    if restore is None:
+        return
+    if type(widen) not in (int, float) or widen <= 0:
+        raise ValueError("The setting eval.restore.widen must be a number above 0.")
+    if type(square) not in (int, float) or square < 1:
+        raise ValueError("The setting eval.restore.square must be a number which is 1 "
+                         "or more.")
+
+
 def check_classifier(model: dict) -> None:
     """Check the settings of the classifier, which have their own section."""
     classifier: object = model.get("classifier")
@@ -182,6 +200,7 @@ def load_config(path: str, overrides: tuple = ()) -> dict:
     check_classifier(config["model"])
     check_train(config["train"])
     check_learning(config["data"], config["train"]["loss"])
+    check_restore(config["eval"])
     check_rotation(config["train"]["checkpoint"])
     check_split(config["data"])
     config["data"]["class_names"] = read_class_names(

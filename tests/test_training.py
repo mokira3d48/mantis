@@ -21,14 +21,27 @@ from history import read_history
 from train import fit, prepare_data
 
 
-def test_every_file_of_a_training_is_written(toy_config_file: Path,
+def fit_from_scratch(config: dict, root: Path) -> list:
+    """Train after removing the caches of the pictures.
+
+    So the pictures are read again, with their progress bar, even when an earlier
+    test has already written the caches.
+    """
+    cache: Path = Path()
+
+    for cache in root.glob("*/cache.json"):
+        cache.unlink()
+    return fit(config)
+
+
+def test_every_file_of_a_training_is_written(toy_config_file: Path, toy_root: Path,
                                              capsys: pytest.CaptureFixture) -> None:
     """Checkpoints, best model, history and curves appear, and the screen informs."""
     config: dict = load_config(str(toy_config_file))
     folder: Path = Path(config["output"]["folder"])
     messages: list = []
     listener: int = logger.add(messages.append)
-    history: list = fit(config)
+    history: list = fit_from_scratch(config, toy_root)
     shown: str = capsys.readouterr().err
     expected: list = [
         "best.pt", "history.csv", "history.json", "config.yaml", "checkpoints/last.pt",
@@ -37,7 +50,7 @@ def test_every_file_of_a_training_is_written(toy_config_file: Path,
     ]
     # The first epoch is always the best so far, so it is always drawn.
     renders: list = [f"renders/epoch_001/{name}" for name in
-                     ("pictures.jpg", "pr_curve.png", "class_ap.png", "confusion.png")]
+                     ("pictures/000.jpg", "pr_curve.png", "class_ap.png", "confusion.png")]
 
     logger.remove(listener)
     assert len(history) == 2 and history == read_history(folder)
@@ -86,9 +99,11 @@ def test_results_without_a_checkpoint_are_kept(toy_config_file: Path, resume: st
     folder: Path = Path(config["output"]["folder"])
     history: list = []
 
-    folder.mkdir(parents=True)
+    (folder / "test").mkdir(parents=True)
     (folder / "best.pt").write_text("precious")
     history = fit(config)
+    # The final tests of the older model move away with it.
+    assert not (folder / "test").exists() and len(list(folder.glob("previous_*/test"))) == 1
     assert [row["epoch"] for row in history] == [1] and (folder / "best.pt").is_file()
     assert [path.read_text() for path in folder.glob("previous_*/best.pt")] == ["precious"]
 
@@ -238,6 +253,25 @@ def test_the_model_learns_the_toy_shapes(toy_config_file: Path) -> None:
     assert (folder / "samples" / "training_ready.png").is_file()
     assert (folder / "samples" / "validation_framed.png").is_file()
     assert (folder / "test" / "samples" / "test_ready.png").is_file()
+
+
+def test_the_final_test_shows_the_gap_with_the_validation(toy_config_file: Path) -> None:
+    """The column "valid" holds the validation of best.pt, and "gap" the gap."""
+    config: dict = load_config(str(toy_config_file), ("train.epochs=1",))
+    path: Path = Path(config["output"]["folder"]) / "best.pt"
+    messages: list = []
+    listener: int = 0
+    report: dict = {}
+    best: float = 0.0
+    gap: float = 0.0
+
+    fit(config)
+    listener = logger.add(messages.append)
+    report = run_test(config, path)
+    logger.remove(listener)
+    best = load_file(path)["metrics"]["map50"]
+    gap = round(report["map50"], 3) - round(best, 3)
+    assert f"{report['map50']:>9.3f}{gap:>+9.3f}{best:>9.3f}   (epoch 1)" in "".join(messages)
 
 
 def test_a_saved_file_holds_only_plain_data(toy_config_file: Path) -> None:

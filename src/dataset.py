@@ -20,8 +20,8 @@ from augment import (change_light, clip_boxes, lose_details, random_matrix,
                      transform_boxes, warp_image, widening)
 from filtering import filter_folder
 from labels import label_path, read_label
-from preprocess import (cleaning_size, extract_ink, prepare_picture, read_grey, shrink,
-                        stack_views)
+from preprocess import (cleaning_size, extract_ink, frame_of, prepare_picture, read_grey,
+                        shrink, stack_views)
 
 
 def source_name(path: Path) -> str:
@@ -105,13 +105,15 @@ class CharDataset(Dataset):
     def __getitem__(self, index: int) -> dict:
         """Give one picture, its boxes in pixels of the square and its classes.
 
+        "frame" tells where the picture is in the square (see "frame_of").
         "seconds" is the time used to read and clean this picture.
         """
         start: float = time.perf_counter()
-        _, views, boxes, classes = self.read_stages(index)
+        grey, views, boxes, classes = self.read_stages(index)
 
         return {"image": torch.from_numpy(views), "boxes": torch.from_numpy(boxes),
                 "labels": torch.from_numpy(classes), "path": str(self.paths[index]),
+                "frame": frame_of(grey.shape, self.settings),
                 "seconds": time.perf_counter() - start}
 
     def read_stages(self, index: int) -> tuple:
@@ -136,7 +138,9 @@ class CharDataset(Dataset):
         if self.training:
             return self.changed_sample(image, boxes, classes)
         grey = np.asarray(image, dtype=np.float32) / 255.0
+        # The boxes follow the picture into the middle of the square.
         boxes = boxes / self.settings.get("detail", 1)
+        boxes = boxes + np.tile(frame_of(grey.shape, self.settings)[:2], 2)
         return grey, prepare_picture(image, self.settings), boxes, classes
 
     def changed_sample(self, image: Image.Image, boxes: np.ndarray, classes: np.ndarray) -> tuple:
@@ -172,6 +176,7 @@ def collate(samples: list) -> dict:
         "boxes": [sample["boxes"] for sample in samples],
         "labels": [sample["labels"] for sample in samples],
         "paths": [sample["path"] for sample in samples],
+        "frames": [sample["frame"] for sample in samples],
         "seconds": sum(sample["seconds"] for sample in samples),
     }
 

@@ -44,11 +44,13 @@ All these libraries have licences that allow commercial use.
 | PyYAML | 6.0.3 | MIT | It reads the settings. |
 | tqdm | 4.70.1 | MPL-2.0 and MIT | It draws the progress bars. |
 | torchinfo | 1.8.0 | MIT | It shows the table of the layers. |
-| Matplotlib | 3.10.9 | It has its own licence, based on the PSF licence. | It draws the curves and the examples. |
+| Matplotlib | 3.10.9 | It has its own licence, based on the PSF licence. | It draws the curves. |
 | Loguru | 0.7.3 | MIT | It writes the messages. |
 | pytest | 9.1.1 | MIT | It runs the tests. |
 
-The labels of the graphs and of the examples use the **DejaVu** fonts, which come with Matplotlib. Their licence, in the file `LICENSE_DEJAVU` of the library, is free and allows commercial use.
+The labels of the graphs use the **DejaVu** fonts, which come with Matplotlib. Their licence, in the file `LICENSE_DEJAVU` of the library, is free and allows commercial use.
+
+The names written on the pictures use the **Aileron** font of Sora Sagano, which comes inside Pillow. It is published under CC0-1.0, which allows commercial use, according to [Font Squirrel](https://www.fontsquirrel.com/fonts/aileron) and [Fontsource](https://fontsource.org/fonts/aileron/about). We found these pages by a web search and did not read the licence file of the author.
 
 The libraries give us tools, and the next section gives the origin of the ideas.
 
@@ -76,6 +78,7 @@ We use only the **ideas** of these works. We copied no code and no text from the
 | Some neurons are switched off at random during the training (dropout). | Srivastava and others, *Dropout: A Simple Way to Prevent Neural Networks from Overfitting*, 2014. | `src/model.py` |
 | A silent neuron still passes a small share of its number (leaky ReLU). | Maas, Hannun and Ng, *Rectifier Nonlinearities Improve Neural Network Acoustic Models*, 2013. | `src/model.py` |
 | Several cells around a centre learn its box, so the training is faster. We use the idea in a simpler form. | Liu and others, *Training-Time-Friendly Network for Real-Time Object Detection*, 2020, arXiv:1909.00700. | `src/losses.py` |
+| A picture may be read a second time, in a changed form, when the model is used. The first paper averages several readings; we keep only the surer one. | Krizhevsky, Sutskever and Hinton, *ImageNet Classification with Deep Convolutional Neural Networks*, 2012. | `src/reading.py` |
 | The mAP is measured as for COCO. | Lin and others, *Microsoft COCO*, 2014, arXiv:1405.0312. | `src/metrics.py` |
 
 The project also follows its own documents, which are [context.md](context.md) and [specs.md](specs.md).

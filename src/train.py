@@ -47,7 +47,7 @@ def parse_arguments(words: list | None = None) -> argparse.Namespace:
     """Read the options given on the command line."""
     parser: argparse.ArgumentParser = argparse.ArgumentParser(description="Train the detector.")
 
-    parser.add_argument("--config", default="configs/numpr.yaml", help="The settings file.")
+    parser.add_argument("-c", "--config", default="configs/numpr.yaml", help="The settings file.")
     parser.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
                         help="Change one setting of the file.")
     return parser.parse_args(words)

@@ -4,6 +4,17 @@
                                                                        |
                                   a square of ink (1) and paper (0) <--+
 
+The resize keeps the proportions, so the picture is not deformed. It is placed in
+the middle of the square, and white margins fill the rest:
+
+    +-----------------------+
+    |       margin          |
+    |  +-----------------+  |
+    |  |     picture     |  |
+    |  +-----------------+  |
+    |       margin          |
+    +-----------------------+
+
 With "detail" set to 2, the picture is cleaned at twice the size of the model,
 then each group of 2 x 2 pixels becomes their mean. A thin stroke survives as a
 pale value, instead of being lost or broken.
@@ -90,15 +101,55 @@ def extract_ink(grey: np.ndarray, settings: dict) -> np.ndarray:
     return (smooth < box_mean(smooth, settings["window"]) - settings["offset"]).astype(np.float32)
 
 
-def pad_to_square(ink: np.ndarray, size: int, fill: float = 0.0) -> np.ndarray:
-    """Place the picture at the top left of a square.
+def pad_to_square(ink: np.ndarray, size: int, fill: float = 0.0, step: int = 1) -> np.ndarray:
+    """Place the picture in the middle of a square, with margins all around.
 
-    The rest of the square is filled with "fill", which is paper (0) by default.
+    The margins are filled with "fill", which is paper (0) by default. The left
+    and top margins are multiples of "step", so that "shrink" keeps them whole.
     """
     canvas: np.ndarray = np.full((size, size), fill, dtype=np.float32)
+    height, width = ink.shape
+    top: int = (size - height) // (2 * step) * step
+    left: int = (size - width) // (2 * step) * step
 
-    canvas[: ink.shape[0], : ink.shape[1]] = ink
+    canvas[top : top + height, left : left + width] = ink
     return canvas
+
+
+def frame_of(shape: tuple, settings: dict) -> np.ndarray:
+    """Tell where a cleaned picture is in the square of the model.
+
+    "shape" is (rows, columns) of the grey picture at the cleaning size. The
+    result is (left, top, width, height) in pixels of the model. It follows the
+    same rule as "pad_to_square".
+    """
+    detail: int = settings.get("detail", 1)
+    side: int = cleaning_size(settings)
+    height, width = shape
+    left: int = (side - width) // (2 * detail)
+    top: int = (side - height) // (2 * detail)
+
+    return np.array([left, top, width / detail, height / detail], dtype=np.float32)
+
+
+def frame_for(width: int, height: int, settings: dict) -> np.ndarray:
+    """Tell where a picture file of this size goes in the square of the model."""
+    new_width, new_height = fit_size(width, height, cleaning_size(settings))[1:]
+
+    return frame_of((new_height, new_width), settings)
+
+
+def move_boxes(boxes: np.ndarray, source: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """Move boxes from one frame of a picture to another frame of the same picture.
+
+    A frame is (left, top, width, height), as given by "frame_of". The two frames
+    may have different proportions, so this also undoes a widening:
+
+        square seen by the model  --source-->  shares of the picture  --target-->  new place
+    """
+    shares: np.ndarray = (boxes - np.tile(source[:2], 2)) / np.tile(source[2:], 2)
+
+    return (shares.clip(0, 1) * np.tile(target[2:], 2) + np.tile(target[:2], 2)).astype(np.float32)
 
 
 def cleaning_size(settings: dict) -> int:
@@ -151,9 +202,9 @@ def stack_views(grey: np.ndarray, inside: np.ndarray, ink: np.ndarray,
                 settings: dict) -> np.ndarray:
     """Gather the views of one picture which enter the network.
 
-    "grey" holds the grey values at the cleaning size, from the top left of the
-    square, with sides which are multiples of "detail". "inside" has the same
-    shape and is 1 where the picture is. "ink" already has the size of the model.
+    "grey" holds the grey values at the cleaning size, with sides which are
+    multiples of "detail". "inside" has the same shape and is 1 where the picture
+    is. "ink" already has the size of the model.
     The result has one layer for each name of "settings['channels']", and paper
     or 0 outside the picture.
     """
@@ -180,7 +231,8 @@ def prepare_picture(image: Image.Image, settings: dict) -> np.ndarray:
     """
     grey: np.ndarray = np.asarray(image, dtype=np.float32) / 255.0
     detail: int = settings.get("detail", 1)
-    ink: np.ndarray = pad_to_square(extract_ink(grey, settings), cleaning_size(settings))
+    ink: np.ndarray = pad_to_square(extract_ink(grey, settings), cleaning_size(settings),
+                                    step=detail)
     # The few pixels which make each side a multiple of "detail".
     extra: list = [(0, -side % detail) for side in grey.shape]
 

@@ -176,3 +176,11 @@ def test_a_wrong_learning_help_is_refused(toy_config_file: Path, change: str) ->
     """The shape of the characters and the radius are checked at the start."""
     with pytest.raises(ValueError, match=change.split("=")[0].split(".")[-1]):
         load_config(str(toy_config_file), (change,))
+
+
+@pytest.mark.parametrize("change", ["eval.restore.widen=0", "eval.restore.widen=wide",
+                                    "eval.restore.square=0.5"])
+def test_a_wrong_second_reading_is_refused(toy_config_file: Path, change: str) -> None:
+    """The second reading needs a positive widening and a ratio of 1 or more."""
+    with pytest.raises(ValueError, match="eval.restore"):
+        load_config(str(toy_config_file), (change,))
