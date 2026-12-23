@@ -145,9 +145,21 @@ def train_one_epoch(run: dict, loader: DataLoader, config: dict) -> dict:
 
 
 def truths_of(batch: dict) -> list:
-    """Give the true boxes and classes of a batch as NumPy arrays."""
+    """Give the true boxes and classes of a batch as NumPy arrays.
+
+    The arrays are copies. A tensor made by a helper of the loader lives in
+    shared memory, and it holds one open file as long as it is used. The truths
+    are kept until the end of a validation, so without a copy a large dataset
+    passes the limit of open files of the system, and the program stops with
+    "received 0 items of ancdata".
+
+        helper --> tensor + 1 open file --> copy --> kept until the measures
+                                    |
+                                    +--> the tensor is freed with its batch,
+                                         and its file is closed
+    """
     return [
-        {"boxes": boxes.numpy(), "labels": labels.numpy()}
+        {"boxes": boxes.numpy().copy(), "labels": labels.numpy().copy()}
         for boxes, labels in zip(batch["boxes"], batch["labels"])
     ]
 

@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from loguru import logger
@@ -16,6 +17,7 @@ import train
 from checkpoint import load_file
 from config import load_config
 from dataset import split_test_set
+from engine import truths_of
 from evaluate import run_test
 from history import read_history
 from train import fit, prepare_data
@@ -281,3 +283,13 @@ def test_a_saved_file_holds_only_plain_data(toy_config_file: Path) -> None:
 
     fit(config)
     assert torch.load(path, weights_only=True)["epoch"] == 1
+
+
+def test_the_kept_truths_do_not_hold_the_batch() -> None:
+    """The truths are copies, so the shared memory of each batch can be freed."""
+    batch: dict = {"boxes": [torch.ones(2, 4).share_memory_()],
+                   "labels": [torch.zeros(2, dtype=torch.int64).share_memory_()]}
+    truths: list = truths_of(batch)
+
+    assert not np.shares_memory(truths[0]["boxes"], batch["boxes"][0].numpy())
+    assert not np.shares_memory(truths[0]["labels"], batch["labels"][0].numpy())
