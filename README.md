@@ -319,6 +319,39 @@ The usual work has two commands. The training comes first, and the final test us
 
 *Figure 9. From the training to the final test.*
 
+### 👀 Check the Pictures First
+
+A model can only learn from what it receives. Each time a training or a final test starts, the program therefore draws a few pictures of each group, so that you can check them with your own eyes. It draws them at two moments.
+
+```
+   picture file
+        |
+   [ framing ]     The picture is resized to "input_size" pixels.
+        |          A training picture is also changed at random.
+        +----------------------------->  <group>_framed.png    grey pictures
+        |
+   [ cleaning ]    A Gaussian filter, then the threshold.
+        |
+        +----------------------------->  <group>_ready.png     ink and paper only
+        |
+        v
+   the network
+```
+
+*Figure 10. The two moments at which the pictures are drawn.*
+
+The training draws the `training` group and the `validation` group in `runs/numpr/samples/`. The final test draws the `test` group in `runs/numpr/test/samples/`. The two sheets of a group show the same pictures at the same places, so that you can compare them. The red boxes come from the labels.
+
+Now open the `ready` sheet and ask yourself three questions.
+
+- **Can you still read each character?** If you cannot, the model will find it very hard too.
+- **Does each red box surround its character?** If it does not, the picture and its label no longer agree.
+- **Do the training characters have the same shape as the others?** A model learns the shapes that it sees.
+
+If a character is clear in the `framed` sheet but has vanished in the `ready` sheet, the cleaning is the cause. The threshold compares each pixel with the small area around it. The side of this area is `data.preprocess.window`, so it should be changed when `input_size` changes. The setting `data.sample_pictures` chooses the number of pictures, and 0 switches these drawings off.
+
+Now that the pictures look right, let us train the model.
+
 ### 🏋️ Training
 
 This command starts the training.
@@ -344,7 +377,7 @@ At the end of every epoch, the program does the following work.
      +----------- next epoch <------ draw the curves
 ```
 
-*Figure 10. The work of one epoch. The settings ask for 100 epochs.*
+*Figure 11. The work of one epoch. The settings ask for 100 epochs.*
 
 All messages are written with Loguru. On the screen, each one starts with its level and the part of the code that writes it, such as `success [train]:`. Spaces follow the short levels, such as `info`, so that every `[` starts in the same column. The training also copies them to the file `train.log`, where each one starts with the date and the time.
 
@@ -388,7 +421,7 @@ speed             prepare    model   decode      fps
   validation       4.1 ms   5.0 ms   2.2 ms     88.2
 ```
 
-*Figure 11. What you see in the terminal. The **change** column compares with the epoch before.*
+*Figure 12. What you see in the terminal. The **change** column compares with the epoch before.*
 
 The names `heat`, `size`, `off` and `cls` are the four errors of the model: the centres, the sizes, the small corrections of position and the names. All four should become smaller as the training goes on.
 
@@ -417,6 +450,7 @@ On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 9
    |-- history.csv            One line per epoch, for a spreadsheet.
    |-- history.json           The same history, for a program.
    |-- train.log              The messages, each one with its date and time.
+   |-- samples/               Some pictures as the model receives them, drawn at each start.
    |-- renders/
    |   |-- epoch_001/         The results of the first epoch, which is always the best so far.
    |   |   |-- pictures.jpg   Validation pictures with their boxes.
@@ -435,7 +469,7 @@ On an Intel Core i5-1035G1 processor with 7 GB of memory, one epoch took about 9
        `-- last.pt            The newest one, used to continue.
 ```
 
-*Figure 12. What a training writes. The folder of checkpoints takes about 5 MB.*
+*Figure 13. What a training writes. The folder of checkpoints takes about 5 MB.*
 
 A checkpoint is saved at every epoch. To save space, the program then deletes the oldest numbered files, which is called a **rotation**. The setting `train.checkpoint.keep` says how many stay, and `null` keeps them all. The files `last.pt` and `best.pt` are never deleted.
 
@@ -446,7 +480,7 @@ A checkpoint is saved at every epoch. To save space, the program then deletes th
    <---------- deleted ---------->   |   <------------------ kept ------------------>
 ```
 
-*Figure 13. The rotation of the checkpoints.*
+*Figure 14. The rotation of the checkpoints.*
 
 The results are drawn only when the model beats its best score, so the newest folder of `renders/` shows the model saved in `best.pt`.
 
@@ -459,7 +493,7 @@ The results are drawn only when the model beats its best score, so the newest fo
    renders/      epoch_001          epoch_003   <-- the same model as best.pt
 ```
 
-*Figure 14. When the results are drawn. These scores are invented to show the rule.*
+*Figure 15. When the results are drawn. These scores are invented to show the rule.*
 
 To watch the model learn, open the file `pictures.jpg` of these folders one after the other. It shows the same validation pictures every time. Green dashed boxes are the true ones, and red boxes are those that the model found. The line above each picture counts both. The setting `eval.epoch_pictures` chooses the number of pictures, and 0 switches all these drawings off. Each drawing adds about 2 seconds and 0.4 MB.
 
@@ -510,6 +544,7 @@ The results are written in `runs/numpr/test/`.
 |---|---|
 | `report.json` | All the numbers, the speed and the cost of the model. |
 | `test.log` | The messages of the test, each one with its date and time. |
+| `samples/` | Some test pictures as the model receives them. |
 | `pr_curve.png` | How precision changes when recall grows. |
 | `class_ap.png` | The quality for each character. |
 | `confusion.png` | Which characters are mistaken for others. |
@@ -547,6 +582,7 @@ Now that you know where to look, here are the settings that you will change most
 | Setting | Value | What it does |
 |---|---|---|
 | `data.val_from_test` | 0.5 | It is the share of the test pictures used for validation. |
+| `data.sample_pictures` | 8 | It sets how many pictures of each group are drawn at the start. |
 | `data.filter.keep_empty` | `true` | When it is `false`, pictures with an empty label file are left out. |
 | `train.epochs` | 100 | It sets the number of epochs. |
 | `train.loader.batch_size` | 32 | It sets how many pictures are learned at the same time. |
@@ -640,6 +676,7 @@ Now that you can use the model, here is where each part of the code lives.
   |   |-- labels.py          It reads the label files and checks them.
   |   |-- augment.py         It turns, stretches and dirties the training pictures.
   |   |-- preprocess.py      It cleans each picture.
+  |   |-- samples.py         It draws the pictures as the model receives them.
   |   |-- model.py           It describes the network.
   |   |-- losses.py          It measures the errors during the training.
   |   |-- engine.py          It runs one epoch of training or of validation.
@@ -657,7 +694,7 @@ Now that you can use the model, here is where each part of the code lives.
   `-- commands.md            The rules for writing code.
 ```
 
-*Figure 15. The main files and their jobs.*
+*Figure 16. The main files and their jobs.*
 
 > [!NOTE]
 > The request of the project is in [docs/context.md](docs/context.md), and [docs/specs.md](docs/specs.md) was written before the code. The code differs from that plan in four ways. It has a fourth stage for large characters, it knows 36 classes instead of 62, it reads each point from four neighbouring cells, and it removes boxes that cover each other.
@@ -676,7 +713,7 @@ First, let us understand the scores with a small example. Imagine a picture with
                "Did it miss anything?"
 ```
 
-*Figure 16. Precision and recall look at two different kinds of mistake.*
+*Figure 17. Precision and recall look at two different kinds of mistake.*
 
 - The **F1** score joins precision and recall into one number.
 - The **mAP** is the average quality over all the classes, for all possible score limits.
@@ -694,7 +731,7 @@ All these scores go from 0 to 1, and higher is better.
 
 <img src="docs/assets/validation_scores.png" width="900" alt="Two graphs in which the validation scores rise quickly and then more slowly until epoch 47."/>
 
-*Figure 17. The scores were still rising slowly when this training stopped.*
+*Figure 18. The scores were still rising slowly when this training stopped.*
 
 </div>
 

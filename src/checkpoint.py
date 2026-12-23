@@ -18,7 +18,8 @@ from loguru import logger
 
 STATEFUL = ("model", "ema", "optimizer", "scheduler")
 # What a training writes besides its checkpoints and its log.
-RESULTS = ("best.pt", "history.json", "history.csv", "config.yaml", "plots", "renders")
+RESULTS = ("best.pt", "history.json", "history.csv", "config.yaml", "plots", "renders",
+           "samples")
 
 
 def save_file(state: dict, path: Path) -> None:

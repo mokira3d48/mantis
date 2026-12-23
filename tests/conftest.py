@@ -74,7 +74,7 @@ def shrink_settings(config: dict, root: Path, output: Path) -> dict:
     """Turn the real settings into very small ones for quick tests."""
     config["data"].update(classes_file=str(root / "data.yaml"), val_from_test=0.5,
                           train_data=str(root / "train"),
-                          test_data=str(root / "test"))
+                          test_data=str(root / "test"), sample_pictures=2)
     config["data"]["preprocess"].update(input_size=128, window=31)
     config["model"].update(channels=[8, 16, 16, 32, 32], blocks=[1, 2, 2, 1],
                            neck_channels=16, hidden=32, max_detections=16)

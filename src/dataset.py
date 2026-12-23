@@ -92,22 +92,38 @@ class CharDataset(Dataset):
         "seconds" is the time used to read and clean this picture.
         """
         start: float = time.perf_counter()
-        image: Image.Image = read_grey(self.paths[index], self.settings["input_size"])
-        label: np.ndarray = self.labels[index]
-        boxes: np.ndarray = label[:, 1:] * np.array(image.size * 2, dtype=np.float32)
-        classes: np.ndarray = label[:, 0].astype(np.int64)
-        ink: np.ndarray = np.empty(0)
+        _, ink, boxes, classes = self.read_stages(index)
 
-        if self.training:
-            ink, boxes, classes = self.changed_sample(image, boxes, classes)
-        else:
-            ink = prepare_picture(image, self.settings)
         return {"image": torch.from_numpy(ink)[None], "boxes": torch.from_numpy(boxes),
                 "labels": torch.from_numpy(classes), "path": str(self.paths[index]),
                 "seconds": time.perf_counter() - start}
 
+    def read_stages(self, index: int) -> tuple:
+        """Give the two stages of one picture, with its boxes and its classes.
+
+            file --> [framing] --> grey picture --> [cleaning] --> ink for the network
+
+        The result is (grey picture, ink, boxes, classes). A training picture is
+        changed at random during the framing, and its grey picture fills the whole
+        square. Another grey picture is only resized, so one of its sides can be
+        shorter than the square. The ink is always a full square.
+        """
+        image: Image.Image = read_grey(self.paths[index], self.settings["input_size"])
+        label: np.ndarray = self.labels[index]
+        boxes: np.ndarray = label[:, 1:] * np.array(image.size * 2, dtype=np.float32)
+        classes: np.ndarray = label[:, 0].astype(np.int64)
+        grey: np.ndarray = np.empty(0)
+
+        if self.training:
+            return self.changed_sample(image, boxes, classes)
+        grey = np.asarray(image, dtype=np.float32) / 255.0
+        return grey, prepare_picture(image, self.settings), boxes, classes
+
     def changed_sample(self, image: Image.Image, boxes: np.ndarray, classes: np.ndarray) -> tuple:
-        """Make a new random version of a picture and of its boxes."""
+        """Make a new random version of a picture and of its boxes.
+
+        The result has the same four parts as the one of "read_stages".
+        """
         # The seed comes from PyTorch, so each worker and each epoch differ.
         rng: np.random.Generator = np.random.default_rng(int(torch.randint(2**31, (1,))))
         size: int = self.settings["input_size"]
@@ -119,7 +135,7 @@ class CharDataset(Dataset):
         moved, keep = clip_boxes(transform_boxes(boxes, matrix), size)
 
         # Everything outside the moved picture is paper, as during the tests.
-        return ink * (inside > 0.5), moved[keep], classes[keep]
+        return lit, ink * (inside > 0.5), moved[keep], classes[keep]
 
 
 def collate(samples: list) -> dict:

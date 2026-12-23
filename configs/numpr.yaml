@@ -12,6 +12,10 @@ data:
   # The final test uses all the other test pictures.
   val_from_test: 0.5
   split_seed: 42
+  # At the start of a training or of a final test, this number of pictures of each
+  # group is drawn as the model receives it, in the folder "samples" of the results.
+  # Write 0 to draw nothing.
+  sample_pictures: 8
 
   preprocess:
     input_size: 128
@@ -53,7 +57,7 @@ model:
   max_detections: 128
 
 train:
-  epochs: 600
+  epochs: 60
   threads: 4
   seed: 42
 

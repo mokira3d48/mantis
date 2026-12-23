@@ -73,9 +73,12 @@ def extract_ink(grey: np.ndarray, settings: dict) -> np.ndarray:
     return (smooth < box_mean(smooth, settings["window"]) - settings["offset"]).astype(np.float32)
 
 
-def pad_to_square(ink: np.ndarray, size: int) -> np.ndarray:
-    """Place the picture at the top left of a square filled with paper (0)."""
-    canvas: np.ndarray = np.zeros((size, size), dtype=np.float32)
+def pad_to_square(ink: np.ndarray, size: int, fill: float = 0.0) -> np.ndarray:
+    """Place the picture at the top left of a square.
+
+    The rest of the square is filled with "fill", which is paper (0) by default.
+    """
+    canvas: np.ndarray = np.full((size, size), fill, dtype=np.float32)
 
     canvas[: ink.shape[0], : ink.shape[1]] = ink
     return canvas

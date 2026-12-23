@@ -2,6 +2,7 @@
 
     python src/evaluate.py --config configs/numpr.yaml
 
+    test pictures ----------> drawings   --> test/samples/
     best.pt + test pictures --> measures --> test/report.json
                                          --> curves, confusion matrix, examples
 
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import torch
 from loguru import logger
+from torch.utils.data import DataLoader
 
 from checkpoint import load_file
 from complexity import count_operations
@@ -25,6 +27,7 @@ from engine import collect
 from metrics import confusion_matrix, evaluate
 from model import build_model, fuse_model
 from plots import draw_example, plot_class_ap, plot_confusion, plot_pr_curve
+from samples import draw_samples
 
 SUMMARY_NAMES = ("map50", "map50_95", "precision", "recall", "f1")
 SPEED_NAMES = ("prepare_ms", "model_ms", "decode_ms", "fps")
@@ -96,13 +99,25 @@ def save_examples(paths: list, predictions: list, config: dict, folder: Path) ->
                      config["data"]["class_names"], folder / "examples" / f"{index:03d}.png")
 
 
+def prepare_test(config: dict, folder: Path) -> DataLoader:
+    """Build the loader of the final test, after drawing some of its pictures."""
+    paths: list = []
+    loader: DataLoader = None
+
+    paths, _ = split_test_set(config["data"])
+    loader = build_loader(paths, config, False)
+    draw_samples(loader.dataset, config, folder / "samples", "test")
+    return loader
+
+
 def run_test(config: dict, weights: Path) -> dict:
     """Test a saved model on the test pictures and write the report."""
     model, config = load_model(weights, config)
     folder: Path = Path(config["output"]["folder"]) / "test"
-    paths, _ = split_test_set(config["data"])
-    values, predictions, truths = collect(model, build_loader(paths, config, False), config, "Test")
+    loader: DataLoader = prepare_test(config, folder)
+    values, predictions, truths = collect(model, loader, config, "Test")
     report: dict = {"weights": str(weights), **measure(predictions, truths, config, folder)}
+    paths: list = loader.dataset.paths
 
     report["speed"] = {name: round(values[name], 2) for name in SPEED_NAMES}
     report["operations"] = count_operations(config)

@@ -6,6 +6,9 @@
 A training which has stopped is continued when "train.checkpoint.resume" is
 true in the settings file. When there is no checkpoint, a new one starts.
 
+At the start, some pictures are drawn as the model will receive them, in the
+folder "samples" of the output folder.
+
     for each epoch:
         learn --> validate --> history --> best model? --> checkpoint --> curves
                                                 |
@@ -33,6 +36,7 @@ from history import write_history
 from model import build_model
 from plots import plot_history, render_epoch
 from progress import MEASURES, epoch_report
+from samples import draw_samples
 
 
 def parse_arguments(words: list | None = None) -> argparse.Namespace:
@@ -99,6 +103,12 @@ def start_folder(run: dict, config: dict) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     return folder
+
+
+def show_samples(loaders: tuple, config: dict, folder: Path) -> None:
+    """Draw some training and validation pictures, as the model will receive them."""
+    draw_samples(loaders[0].dataset, config, folder / "samples", "training")
+    draw_samples(loaders[1].dataset, config, folder / "samples", "validation")
 
 
 def make_row(run: dict, losses: tuple, summary: dict, seconds: float) -> dict:
@@ -191,6 +201,7 @@ def fit(config: dict) -> list:
     loaders = prepare_data(config)
     run = create_run(config, len(loaders[0]))
     folder = start_folder(run, config)
+    show_samples(loaders, config, folder)
     announce(run, loaders, config, folder)
     while run["epoch"] < config["train"]["epochs"]:
         run["epoch"] += 1

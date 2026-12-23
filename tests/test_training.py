@@ -216,6 +216,9 @@ def test_the_model_learns_the_toy_shapes(toy_config_file: Path) -> None:
     assert json.loads((folder / "test" / "report.json").read_text()) == report
     assert (folder / "test" / "confusion.png").is_file()
     assert (folder / "test" / "examples" / "001.png").is_file()
+    assert (folder / "samples" / "training_ready.png").is_file()
+    assert (folder / "samples" / "validation_framed.png").is_file()
+    assert (folder / "test" / "samples" / "test_ready.png").is_file()
 
 
 def test_a_saved_file_holds_only_plain_data(toy_config_file: Path) -> None:
