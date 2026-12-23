@@ -28,7 +28,7 @@ Le modèle reçoit une image. Pour chaque **caractère** (une lettre ou un chiff
 
 Le modèle connaît 62 noms, qui sont les chiffres de 0 à 9, les majuscules de A à Z et les minuscules de a à z.
 
-Il doit aussi rester léger. Une **opération** est une addition ou une multiplication. Le modèle utilise au maximum 50 millions d'opérations pour une image de 256 × 256 **pixels**, c'est-à-dire les petits carrés qui forment l'image.
+Il doit aussi rester léger. Une **opération** est une addition ou une multiplication. Le modèle utilise au maximum 5 millions d'opérations pour une image de 256 × 256 **pixels**, c'est-à-dire les petits carrés qui forment l'image.
 
 Maintenant que le but est clair, voyons comment préparer l'image.
 
@@ -188,16 +188,16 @@ Avec cette conception, vérifions que la limite est respectée.
 Le graphique suivant compte les opérations de chaque partie, pour une image qui contient 128 caractères.
 
 ```
-  Nettoyage de l'image     ###                        2,8 millions
-  Backbone                 #######################   22,7 millions
-  Neck                     ############              12,0 millions
-  Tête des boîtes          ###                        2,8 millions
-  Classifieur              #######                    6,8 millions
+  Nettoyage de l'image     ###                        0,28 millions
+  Backbone                 #######################   2,27 millions
+  Neck                     ############              1,20 millions
+  Tête des boîtes          ###                        0,28 millions
+  Classifieur              #######                    0,68 millions
                                                      -------------
-  Total                                              47,1 millions  (limite : 50)
+  Total                                              4,71 millions  (limite : 5)
 ```
 
-*Figure 9. La conception reste sous la limite de 50 millions d'opérations.*
+*Figure 9. La conception reste sous la limite de 5 millions d'opérations sur torchinfo.*
 
 Ces nombres viennent d'un calcul sur la conception, qui ne compte pas les comparaisons. Le réseau possède environ 48 000 **paramètres**, qui sont les nombres qu'il apprend.
 

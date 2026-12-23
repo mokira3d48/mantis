@@ -2,7 +2,9 @@
 Nous allons developper dans ce depos un modele de localisation
 et de reconnaissance de caracteres dans une image. Le modele reconnait
 et localise chaque caractere retrouver sur une image. Ce modele doit fonctionner
-à moins 50 M d'additions et multiplication au maximum afin de pouvoir l'intégrer
+**moin de 5 M d'additions et multiplication au maximum sur le summary
+de torchinfo**
+afin de pouvoir l'intégrer
 dans des machine de à faible coût de computation. Il ne s'agit pas de construire
 un modele de detection d'objet en general. Il s'agit de construire un modele
 de detection de caractères en particulier. Le fonctionnement de ce modele
