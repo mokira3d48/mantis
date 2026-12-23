@@ -4,14 +4,14 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from augment import (change_light, clip_boxes, lose_details, random_matrix,
+from augment import (change_light, clip_boxes, lose_details, new_photo, random_matrix,
                      transform_boxes, warp_image)
-from preprocess import (box_mean, edge_strength, extract_ink, fit_size, frame_for, frame_of,
-                        gaussian_blur, local_contrast, move_boxes, pad_to_square,
-                        prepare_picture)
+from preprocess import (box_mean, edge_strength, extract_ink, fit_picture, fit_size,
+                        frame_of, gaussian_blur, local_contrast, move_boxes,
+                        pad_to_square, prepare_picture)
 
 SETTINGS = {"threshold": True, "window": 15, "offset": 0.05}
-CHANGES = {"scale": [0.4, 1.0], "stretch": [0.8, 1.2], "rotation": 15, "shear": 5, "size": 128}
+CHANGES = {"scale": [0.4, 1.0], "stretch": [0.8, 1.2], "shear": 5, "size": 128}
 
 
 def test_the_picture_keeps_its_proportions() -> None:
@@ -78,10 +78,10 @@ def test_the_frame_tells_where_the_picture_is(width: int, detail: int) -> None:
 
 
 def test_boxes_move_from_one_frame_to_another() -> None:
-    """A widened reading gives its boxes back to the first square."""
-    # A square file of 640 pixels, as it is and then widened 2.5 times.
-    first: np.ndarray = frame_for(640, 640, {"input_size": 128})
-    wide: np.ndarray = frame_for(1600, 640, {"input_size": 128})
+    """The boxes of the square go back to the pixels of a picture."""
+    # A wide picture in the middle of the square, and the same one filling it.
+    first: np.ndarray = frame_of((128, 128), {"input_size": 128})
+    wide: np.ndarray = frame_of((51, 128), {"input_size": 128})
     box: np.ndarray = np.array([[32.0, wide[1], 64.0, wide[1] + wide[3]]])
 
     assert wide.tolist() == [0, 38, 128, 51]
@@ -101,12 +101,80 @@ def test_boxes_follow_the_drawing() -> None:
     """A dark block is still inside its box after a random movement."""
     image: Image.Image = Image.new("L", (100, 60), 255)
     boxes: np.ndarray = np.array([[30.0, 10.0, 60.0, 50.0]], dtype=np.float32)
-    matrix: np.ndarray = random_matrix(np.random.default_rng(4), CHANGES, 100, 60)
+    matrix, size = random_matrix(np.random.default_rng(4), CHANGES, 100, 60)
     moved: np.ndarray = transform_boxes(boxes, matrix)
     centre: np.ndarray = ((moved[0, :2] + moved[0, 2:]) / 2).astype(int)
 
     image.paste(0, (30, 10, 60, 50))
-    assert warp_image(image, matrix, 128, 255)[centre[1], centre[0]] < 0.1
+    assert max(size) == 128
+    assert warp_image(image, matrix, size, 255)[centre[1], centre[0]] < 0.1
+
+
+# With these values, a new photo makes no random change.
+STILL = {"scale": [1, 1], "stretch": [1, 1], "shear": 0, "size": 192,
+         "brightness": 0, "contrast": 0, "noise": 0, "invert_probability": 0,
+         "blur_probability": 0, "blur_factor": [2, 2]}
+
+
+@pytest.mark.parametrize("size, widen", [((192, 72), 1.0), ((72, 192), 1.0), ((192, 192), 1.0),
+                                         ((192, 186), 1.0), ((192, 192), 2.5), ((192, 186), 2.5)])
+def test_a_new_photo_without_changes_is_the_same_picture(size: tuple, widen: float) -> None:
+    """With every change at zero, not one grey value and not one box moves."""
+    grey: np.ndarray = np.random.default_rng(0).integers(0, 256, size[::-1]).astype(np.uint8)
+    boxes: np.ndarray = np.array([[0.1, 0.2, 0.4, 0.9]], dtype=np.float32)
+    picture: Image.Image = Image.fromarray(grey)
+
+    photo, moved = new_photo(picture, boxes, np.random.default_rng(1), {**STILL, "widen": widen})
+    assert np.array_equal(np.asarray(photo), grey)
+    assert np.allclose(moved, boxes, atol=1e-5)
+
+
+@pytest.mark.parametrize("size", [(192, 192), (192, 186)])
+def test_a_nearly_square_picture_stays_nearly_square(size: tuple) -> None:
+    """Slanted and zoomed, its new photo keeps its proportions: no margin appears."""
+    changes: dict = {**STILL, "scale": [0.75, 1.3], "shear": 8}
+    picture: Image.Image = Image.new("L", size, 200)
+    boxes: np.ndarray = np.array([[0.4, 0.3, 0.5, 0.7]], dtype=np.float32)
+    rng: np.random.Generator = np.random.default_rng(2)
+
+    photos: list = [new_photo(picture, boxes, rng, changes)[0] for _ in range(20)]
+    assert {photo.size for photo in photos} == {size}
+
+
+@pytest.mark.parametrize("widen", [1.0, 2.5])
+def test_a_new_photo_is_never_turned(widen: float) -> None:
+    """A level line stays level, and a letter never leans more than the shear."""
+    settings: dict = {**STILL, "shear": 8, "widen": widen}
+    rng: np.random.Generator = np.random.default_rng(3)
+    leans: list = []
+    across: np.ndarray = np.empty(0)
+    down: np.ndarray = np.empty(0)
+
+    for _ in range(20):
+        # Where a level side and an upright side go, once the photo is widened.
+        across, down = random_matrix(rng, settings, 192, 192)[0][:2, :2].T * [widen, 1.0]
+        assert across[1] == 0
+        leans.append(abs(np.degrees(np.arctan2(down[0], down[1]))))
+    assert 5 < max(leans) <= 8
+
+
+@pytest.mark.parametrize("size, fitted", [((640, 640), (128, 128)), ((60, 60), (128, 128)),
+                                          ((192, 186), (128, 128)), ((200, 100), (128, 64)),
+                                          ((100, 200), (64, 128)), ((60, 20), (128, 43))])
+def test_only_a_rectangular_picture_gets_margins(size: tuple, fitted: tuple) -> None:
+    """A nearly square one is enlarged or reduced to the whole square."""
+    picture: Image.Image = Image.new("L", size, 200)
+
+    assert fit_picture(picture, {"input_size": 128}).size == fitted
+
+
+def test_boxes_are_cut_at_the_edges_of_a_wide_photo() -> None:
+    """A box never leaves the picture, even where the square goes further."""
+    boxes: np.ndarray = np.array([[10.0, 10.0, 30.0, 60.0]], dtype=np.float32)
+    clipped, keep = clip_boxes(boxes, 128, (128, 51))
+
+    assert clipped.tolist() == [[10, 10, 30, 51]] and keep.tolist() == [True]
+    assert clipped.dtype == np.float32
 
 
 def test_boxes_mostly_outside_are_removed() -> None:
@@ -131,7 +199,7 @@ def test_light_changes_stay_between_zero_and_one() -> None:
     settings: dict = {"contrast": 0.4, "brightness": 0.2, "noise": 0.04, "blur_factor": [2, 2],
                       "invert_probability": 1.0, "blur_probability": 1.0}
     rng: np.random.Generator = np.random.default_rng(0)
-    grey: np.ndarray = rng.random((32, 32)).astype(np.float32)
+    grey: np.ndarray = rng.random((20, 48)).astype(np.float32)
     result: np.ndarray = change_light(lose_details(grey, rng, settings), rng, settings)
 
     assert result.shape == grey.shape and result.dtype == np.float32

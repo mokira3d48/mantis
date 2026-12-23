@@ -35,27 +35,37 @@ data:
     # "contrast" and "edges" may be added after it. They keep the shapes under a
     # poor light, but they give more layers and cost more operations.
     channels: [ink]
+    # A picture which is nearly square is only enlarged or reduced to the whole
+    # square, without any margin. "Nearly square" means that its long side is at
+    # most this many times the short one. A rectangular picture keeps its
+    # proportions, and margins fill the rest.
+    square: 1.05
+    # Most NumPR training pictures were squashed into squares, some a little and
+    # some a lot. The training computes from the boxes how much each one must be
+    # widened, between 1 and 5. The validation, the final test and
+    # "src/predict.py" have no boxes: they read a nearly square picture as it is,
+    # then this many times wider, and keep the reading of which the model is
+    # surer. 1 switches all the widening off.
+    widen: 2.5
 
   augment:
-    # These values change the training pictures, so the model meets many situations.
+    # Only the training uses this section. These values make a new photo of each
+    # picture before any preprocessing, on the loaded picture of 192 pixels.
     # The zoom. With these values, the characters have about the height of those
     # of the test pictures.
     scale: [0.75, 1.3]
-    # Most NumPR training pictures were squashed into squares. Each one is first
-    # widened until the width of its characters is this share of their height,
-    # as in the test pictures. null switches this off.
-    character_shape: 0.65
-    # Then every picture is widened or narrowed a little, at random.
-    stretch: [0.75, 1.35]
-    rotation: 18.0
+    # A random widening of each picture. [1, 1] never stretches anything.
+    stretch: [1.0, 1.0]
+    # No picture is turned. This is the largest slant, in degrees, as in italic
+    # writing: the upright strokes lean, and the lines of writing stay level.
     shear: 8.0
     brightness: 0.2
     contrast: 0.4
-    noise: 0.04
+    noise: 0.06
     invert_probability: 0.1
     # Some pictures lose details, as when a small plate is enlarged.
     blur_probability: 0.3
-    blur_factor: [1.5, 3.0]
+    blur_factor: [2.0, 4.5]
 
   # At the start, the pictures of both folders are checked. Those which are damaged,
   # have no label file, have a wrong label or copy another picture are left out.
@@ -88,7 +98,7 @@ model:
   stem_stride: 2
 
 train:
-  epochs: 100
+  epochs: 150
   threads: 4
   seed: 42
 
@@ -104,9 +114,23 @@ train:
     learning_rate: 0.004
     weight_decay: 0.02
 
-  # The learning rate rises during the warm-up, then it falls slowly (a cosine).
+  # The scheduler changes the learning rate at every batch. It rises during the
+  # warm-up, then it falls slowly along a cosine, down to the minimum.
+  #
+  #   optimizer.learning_rate          .--.
+  #                                   /    `--.
+  #                                  /         `--._
+  #   warmup_start_learning_rate ---'               `---.___  min_learning_rate
+  #                                  <warm-up><--- cosine --->
+  #
+  # Write a small number as 0.00004 or 4.0e-5: "4e-5" is read as a text.
   scheduler:
+    # The number of epochs of the warm-up. 0 starts directly at the highest rate.
     warmup_epochs: 3
+    # The learning rate just before the first batch. 0 starts from almost nothing.
+    warmup_start_learning_rate: 0.0
+    # The lowest learning rate, reached at the last batch of "train.epochs".
+    min_learning_rate: 0.00004
 
   # The smooth copy of the model (EMA), which is the one validated and saved.
   ema:
@@ -152,17 +176,6 @@ eval:
   # When an epoch beats the best score, this number of validation pictures is drawn
   # with their boxes, next to the graphs of that epoch. Write 0 to draw nothing.
   epoch_pictures: 12
-  # Most NumPR training pictures were squashed into squares, and such pictures may
-  # also arrive in use. A picture which is nearly square is therefore read twice:
-  # as it is, then widened. The reading of which the model is the surer is kept.
-  # The validation, the final test and "src/predict.py" all do this. Write
-  # "restore: null" to switch it off.
-  restore:
-    # The second reading is this many times wider.
-    widen: 2.5
-    # "Nearly square" means that the long side is at most this many times the
-    # short one.
-    square: 1.05
 
 output:
   folder: runs/numpr

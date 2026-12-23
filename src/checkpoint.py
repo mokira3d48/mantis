@@ -16,6 +16,8 @@ from pathlib import Path
 import torch
 from loguru import logger
 
+from model import build_model, fuse_model
+
 STATEFUL = ("model", "ema", "optimizer", "scheduler")
 # What a training writes besides its checkpoints and its log.
 RESULTS = ("best.pt", "history.json", "history.csv", "config.yaml", "plots", "renders",
@@ -43,6 +45,32 @@ def load_file(path: Path) -> dict:
     if "preprocess" in config:
         config["data"]["preprocess"] = config.pop("preprocess")
     return state
+
+
+def load_model(weights: Path, config: dict) -> tuple:
+    """Load a saved model and merge its own settings with the current ones.
+
+    The shape of the model and the cleaning of the pictures must be those of
+    the training, so they come from the saved file.
+    """
+    state: dict = load_file(weights)
+    saved: dict = state["config"]
+    names: list = saved["data"]["class_names"]
+    model: torch.nn.Module
+
+    # An older model may name fewer characters, but in the same order.
+    if names != config["data"]["class_names"][: len(names)]:
+        raise ValueError("The classes of the saved model differ from those of the datasets.")
+    config = {**config, "model": saved["model"],
+              "data": {**config["data"], "class_names": names,
+                       "preprocess": saved["data"]["preprocess"]}}
+    # The pictures which chose this model must stay out of its final test.
+    if "val_from_test" in saved["data"]:
+        config["data"] = {**config["data"], "val_from_test": saved["data"]["val_from_test"],
+                          "split_seed": saved["data"]["split_seed"]}
+    model = build_model(config)
+    model.load_state_dict(state["model"])
+    return fuse_model(model), config
 
 
 def run_state(run: dict, config: dict) -> dict:
@@ -152,9 +180,12 @@ def restore(run: dict, path: Path, config: dict) -> None:
     """
     state: dict = load_file(path)
     name: str = ""
+    highest: float = config["train"]["optimizer"]["learning_rate"]
 
     for name in STATEFUL:
         run[name].load_state_dict(state[name])
+    # The learning rate of the settings wins over the saved one, so it can be changed.
+    run["scheduler"].base_lrs = [highest] * len(run["scheduler"].base_lrs)
     run.update({name: state[name] for name in ("epoch", "best", "updates", "history")})
     torch.set_rng_state(state["random_state"])
     if validation_pictures(state["config"]) != validation_pictures(config):

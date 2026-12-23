@@ -1,10 +1,21 @@
 """Change the training pictures, so the model meets many situations.
 
-    one picture --> turn, stretch, shrink, move --> light, noise --> new lesson
-    its boxes  ----- follow the same movement -------------------->  new boxes
+    loaded picture --> shear, zoom, place --------> blur, light, noise --> new photo
+    its boxes      ----- follow the same movement -------------------->  new boxes
+
+This is only done by the training, and before any preprocessing. The new photo is
+a grey picture like any other: the same preprocessing as everywhere follows
+("preprocess.py").
 
 A movement is written as a 3 x 3 matrix which sends a point of the source
-picture to a point of the square seen by the model.
+picture to a point of the new photo.
+
+No picture is turned, so the lines of writing stay as level as they were and an
+upright box stays on its character.
+
+Some pictures were squashed before we received them, and the preprocessing will
+widen their new photo, which would also strengthen a slant. So the slant is
+divided by this widening, given by "settings['widen']" (see "linear_part").
 """
 
 import math
@@ -12,79 +23,87 @@ import math
 import numpy as np
 from PIL import Image
 
-
-# A squashed picture is widened at most this many times.
-WIDEST = 5.0
+from preprocess import is_nearly_square
 
 
-def widening(label: np.ndarray, width: int, height: int, shape: float | None) -> float:
-    """Tell how many times a training picture must be widened.
+def linear_part(rng: np.random.Generator, settings: dict) -> np.ndarray:
+    """Draw a random shear and stretch as a 2 x 2 matrix. Nothing is turned.
 
-    Most NumPR training pictures were squashed into squares, so their characters
-    are very narrow. The boxes of a picture tell how narrow they are:
+        upright letter      shear       the top and the bottom stay level,
+           |""|            /""/         and the upright strokes lean
+           |__|   ---->   /__/
 
-        squashed                    widened 2.5 times
-        +----------+                +-------------------------+
-        | || || || |     --->       |  [ ]     [ ]     [ ]    |
-        +----------+                +-------------------------+
-        width / height = 0.26       width / height = 0.65
-
-    "label" has one line per character: class, left, top, right and bottom, with
-    values between 0 and 1. "width" and "height" are those of the picture file.
-    "shape" is the wanted width / height of a character, and null changes nothing.
-    A picture is never made narrower.
+    "settings['widen']" says how many times the preprocessing will widen the new
+    photo: 1, the default, for a picture which was not squashed. The shear is
+    divided by it, so it has the drawn angle once the photo is widened.
     """
-    ratios: np.ndarray = np.empty(0)
-
-    if not shape or len(label) == 0:
-        return 1.0
-    ratios = (label[:, 3] - label[:, 1]) * width
-    ratios = ratios / np.maximum((label[:, 4] - label[:, 2]) * height, 1e-6)
-    return float(np.clip(shape / max(float(np.median(ratios)), 1e-6), 1.0, WIDEST))
-
-
-def linear_part(rng: np.random.Generator, settings: dict, fit: tuple) -> np.ndarray:
-    """Draw a random turn, shear, stretch and zoom as a 2 x 2 matrix.
-
-    "fit" holds the width and height of the source and the side of the square.
-    """
-    width, height, size = fit
+    widen: float = settings.get("widen", 1.0)
     stretch: float = math.exp(rng.uniform(*np.log(settings["stretch"])))
-    scale: float = size / max(width * stretch, height) * rng.uniform(*settings["scale"])
-    angle: float = math.radians(rng.uniform(-settings["rotation"], settings["rotation"]))
     shear: float = math.tan(math.radians(rng.uniform(-settings["shear"], settings["shear"])))
-    turn: np.ndarray = np.array(
-        [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]]
-    )
 
-    return turn @ np.array([[1.0, shear], [0.0, 1.0]]) @ np.diag([scale * stretch, scale])
+    return np.array([[stretch, shear / widen], [0.0, 1.0]])
 
 
-def random_matrix(rng: np.random.Generator, settings: dict, width: int, height: int) -> np.ndarray:
-    """Draw a full random movement, including the position in the square.
+def new_frame(half: np.ndarray, zoom: float, source: tuple, settings: dict) -> np.ndarray:
+    """Give the size of the frame of a new photo, before it is reduced.
 
-    A small picture stays entirely inside the square. A large picture covers
-    the square, and a random part of it is cut off.
+    "half" is half the size of the moved picture, and "source" is (width, height)
+    of the picture. A nearly square picture gives a photo of the same
+    proportions, so that it still fills the square. Another one, or one which
+    will be widened, gets a frame which holds the whole moved picture.
     """
-    size: int = settings["size"]
-    linear: np.ndarray = linear_part(rng, settings, (width, height, size))
-    source_centre: np.ndarray = np.array([width / 2, height / 2])
-    extent: np.ndarray = np.abs(linear) @ source_centre
-    low: np.ndarray = np.minimum(extent, size - extent)
-    high: np.ndarray = np.maximum(extent, size - extent)
+    frame: np.ndarray = 2 * half / zoom
+    shape: np.ndarray = np.array(source, dtype=np.float64)
+
+    if settings.get("widen", 1.0) == 1 and is_nearly_square(source, settings):
+        return frame.max() * shape / shape.max()
+    return frame
+
+
+def random_matrix(rng: np.random.Generator, settings: dict, width: int, height: int) -> tuple:
+    """Draw a random movement of a picture into the frame of a new photo.
+
+    The picture is slanted, stretched, zoomed and placed, but never turned.
+
+    With a zoom below 1, the frame is larger than the picture, which lands
+    somewhere inside. With a zoom above 1, it is smaller, and a random part of
+    the picture is cut off:
+
+        zoom below 1                zoom above 1
+        +-----------------+            +---------+
+        |   +---------+   |         +--|---------|--+
+        |   | picture |   |         |  |  frame  |  |  picture
+        |   +---------+   |         +--|---------|--+
+        +-----------------+            +---------+
+
+    The result is (matrix, (width, height) of the frame). The longest side of
+    the frame is "settings['size']", as for a loaded picture.
+    """
+    linear: np.ndarray = linear_part(rng, settings)
+    centre: np.ndarray = np.array([width / 2, height / 2])
+    half: np.ndarray = np.abs(linear) @ centre
+    frame: np.ndarray = new_frame(half, rng.uniform(*settings["scale"]), (width, height), settings)
+    factor: float = settings["size"] / frame.max()
+    size: np.ndarray = np.maximum(np.round(frame * factor), 1)
+    low: np.ndarray = np.minimum(half * factor, size - half * factor)
+    high: np.ndarray = np.maximum(half * factor, size - half * factor)
     matrix: np.ndarray = np.eye(3)
 
-    matrix[:2, :2] = linear
-    matrix[:2, 2] = rng.uniform(low, high) - linear @ source_centre
-    return matrix
+    matrix[:2, :2] = linear * factor
+    matrix[:2, 2] = rng.uniform(low, high) - matrix[:2, :2] @ centre
+    return matrix, (int(size[0]), int(size[1]))
 
 
-def warp_image(image: Image.Image, matrix: np.ndarray, size: int, fill: int) -> np.ndarray:
-    """Move a grey picture into a square and give values between 0 and 1."""
+def warp_image(image: Image.Image, matrix: np.ndarray, size: tuple, fill: int) -> np.ndarray:
+    """Move a grey picture into a new one and give values between 0 and 1.
+
+    "size" is (width, height) of the new picture, and "fill" is the grey of the
+    places which the old picture does not reach.
+    """
     # Pillow asks for the movement in the opposite direction, hence the inverse.
     inverse: np.ndarray = np.linalg.inv(matrix)
     moved: Image.Image = image.transform(
-        (size, size),
+        size,
         Image.AFFINE,
         data=tuple(inverse[:2].ravel()),
         resample=Image.BILINEAR,
@@ -94,10 +113,22 @@ def warp_image(image: Image.Image, matrix: np.ndarray, size: int, fill: int) -> 
     return np.asarray(moved, dtype=np.float32) / 255.0
 
 
+def border_grey(image: Image.Image) -> int:
+    """Give the middle grey of the edge of a picture.
+
+    It fills what a movement uncovers. It looks like the area around, so the
+    threshold finds no false writing there.
+    """
+    values: np.ndarray = np.asarray(image)
+    edge: np.ndarray = np.concatenate([values[0], values[-1], values[:, 0], values[:, -1]])
+
+    return int(np.median(edge))
+
+
 def transform_boxes(boxes: np.ndarray, matrix: np.ndarray) -> np.ndarray:
     """Move boxes written as (left, top, right, bottom).
 
-    A turned rectangle needs a box that is too large for a letter, whereas an
+    A slanted rectangle needs a box that is too large for a letter, whereas an
     ellipse gives one that is often too small. We take the middle of the two.
     """
     linear: np.ndarray = matrix[:2, :2]
@@ -115,13 +146,17 @@ def transform_boxes(boxes: np.ndarray, matrix: np.ndarray) -> np.ndarray:
 SMALLEST_BOX = (3 / 256, 6 / 256)
 
 
-def clip_boxes(boxes: np.ndarray, size: int) -> tuple:
-    """Cut the boxes at the edges of the square.
+def clip_boxes(boxes: np.ndarray, size: int, limits: np.ndarray | None = None) -> tuple:
+    """Cut the boxes at the edges of the picture.
 
-    The second result tells which boxes keep at least half of their surface
-    and are still large enough to be read.
+    "size" is the side of the square, which gives the smallest box. "limits" is
+    (width, height) of the picture, which is the whole square by default. The
+    second result tells which boxes keep at least half of their surface and are
+    still large enough to be read.
     """
-    clipped: np.ndarray = boxes.clip(0, size)
+    sides_of: tuple = (size, size) if limits is None else limits
+    edges: np.ndarray = np.tile(np.asarray(sides_of, dtype=np.float32), 2)
+    clipped: np.ndarray = np.clip(boxes, 0, edges)
     sides: np.ndarray = clipped[:, 2:] - clipped[:, :2]
     full: np.ndarray = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1)
     visible: np.ndarray = np.prod(sides, axis=1) / np.maximum(full, 1e-6)
@@ -133,13 +168,14 @@ def clip_boxes(boxes: np.ndarray, size: int) -> tuple:
 def lose_details(grey: np.ndarray, rng: np.random.Generator, settings: dict) -> np.ndarray:
     """Sometimes shrink a picture and enlarge it again, which blurs it."""
     factor: float = rng.uniform(*settings["blur_factor"])
-    side: int = max(8, round(grey.shape[0] / factor))
+    height, width = grey.shape
     small: Image.Image = Image.fromarray((grey * 255).astype(np.uint8))
 
     if rng.random() >= settings["blur_probability"]:
         return grey
-    small = small.resize((side, side), Image.BILINEAR)
-    small = small.resize(grey.shape[::-1], Image.BILINEAR)
+    small = small.resize((max(8, round(width / factor)), max(8, round(height / factor))),
+                         Image.BILINEAR)
+    small = small.resize((width, height), Image.BILINEAR)
     return np.asarray(small, dtype=np.float32) / 255.0
 
 
@@ -154,3 +190,19 @@ def change_light(grey: np.ndarray, rng: np.random.Generator, settings: dict) -> 
     if rng.random() < settings["invert_probability"]:
         result = 1.0 - result
     return result.astype(np.float32)
+
+
+def new_photo(picture: Image.Image, boxes: np.ndarray, rng: np.random.Generator,
+              settings: dict) -> tuple:
+    """Make a random new photo of the writing of a loaded grey picture.
+
+    "boxes" are shares of the picture, between 0 and 1. The result is (photo,
+    boxes of the photo as shares, not yet cut at its edges).
+    """
+    matrix, size = random_matrix(rng, settings, *picture.size)
+    grey: np.ndarray = warp_image(picture, matrix, size, border_grey(picture))
+    lit: np.ndarray = change_light(lose_details(grey, rng, settings), rng, settings)
+    photo: Image.Image = Image.fromarray(np.round(lit * 255).astype(np.uint8))
+    moved: np.ndarray = transform_boxes(boxes * np.array(picture.size * 2, np.float32), matrix)
+
+    return photo, moved / np.array(size * 2, np.float32)

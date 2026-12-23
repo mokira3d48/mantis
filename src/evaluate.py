@@ -21,14 +21,13 @@ import torch
 from loguru import logger
 from torch.utils.data import DataLoader
 
-from checkpoint import load_file
+from checkpoint import load_file, load_model
 from complexity import count_operations
 from config import load_config
 from console import log_to_file, use_loguru
 from dataset import build_loader, split_test_set
 from engine import collect
 from metrics import confusion_matrix, evaluate
-from model import build_model, fuse_model
 from plots import draw_example, plot_class_ap, plot_confusion, plot_pr_curve
 from progress import final_report
 from samples import draw_samples
@@ -46,32 +45,6 @@ def parse_arguments(words: list | None = None) -> argparse.Namespace:
     parser.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE",
                         help="Change one setting of the file.")
     return parser.parse_args(words)
-
-
-def load_model(weights: Path, config: dict) -> tuple:
-    """Load a saved model and merge its own settings with the current ones.
-
-    The shape of the model and the cleaning of the pictures must be those of
-    the training, so they come from the saved file.
-    """
-    state: dict = load_file(weights)
-    saved: dict = state["config"]
-    names: list = saved["data"]["class_names"]
-    model: torch.nn.Module
-
-    # An older model may name fewer characters, but in the same order.
-    if names != config["data"]["class_names"][: len(names)]:
-        raise ValueError("The classes of the saved model differ from those of the datasets.")
-    config = {**config, "model": saved["model"],
-              "data": {**config["data"], "class_names": names,
-                       "preprocess": saved["data"]["preprocess"]}}
-    # The pictures which chose this model must stay out of its final test.
-    if "val_from_test" in saved["data"]:
-        config["data"] = {**config["data"], "val_from_test": saved["data"]["val_from_test"],
-                          "split_seed": saved["data"]["split_seed"]}
-    model = build_model(config)
-    model.load_state_dict(state["model"])
-    return fuse_model(model), config
 
 
 def measure(predictions: list, truths: list, config: dict, folder: Path) -> dict:

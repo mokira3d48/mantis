@@ -119,7 +119,7 @@ def test_the_picture_settings_are_inside_data(toy_config_file: Path) -> None:
     config: dict = load_config(str(toy_config_file), (change,))
 
     assert config["data"]["preprocess"]["threshold"] is False
-    assert "rotation" in config["data"]["augment"]
+    assert "shear" in config["data"]["augment"]
 
 
 def test_a_missing_part_of_data_is_named(toy_config_file: Path) -> None:
@@ -169,18 +169,32 @@ def test_a_wrong_leak_is_refused(toy_config_file: Path, value: str) -> None:
         load_config(str(toy_config_file), (f"model.classifier.leak={value}",))
 
 
-@pytest.mark.parametrize("change", ["data.augment.character_shape=0",
-                                    "data.augment.character_shape=wide",
-                                    "train.loss.box_radius=-1", "train.loss.box_radius=1.5"])
+@pytest.mark.parametrize("change", ["train.loss.box_radius=-1", "train.loss.box_radius=1.5"])
 def test_a_wrong_learning_help_is_refused(toy_config_file: Path, change: str) -> None:
-    """The shape of the characters and the radius are checked at the start."""
-    with pytest.raises(ValueError, match=change.split("=")[0].split(".")[-1]):
+    """The radius around the centres is checked at the start."""
+    with pytest.raises(ValueError, match="box_radius"):
         load_config(str(toy_config_file), (change,))
 
 
-@pytest.mark.parametrize("change", ["eval.restore.widen=0", "eval.restore.widen=wide",
-                                    "eval.restore.square=0.5"])
-def test_a_wrong_second_reading_is_refused(toy_config_file: Path, change: str) -> None:
-    """The second reading needs a positive widening and a ratio of 1 or more."""
-    with pytest.raises(ValueError, match="eval.restore"):
+@pytest.mark.parametrize("value", ["0.5", "wide"])
+def test_a_wrong_square_limit_is_refused(toy_config_file: Path, value: str) -> None:
+    """The limit of a nearly square picture is a ratio of 1 or more."""
+    with pytest.raises(ValueError, match="data.preprocess.square"):
+        load_config(str(toy_config_file), (f"data.preprocess.square={value}",))
+
+
+@pytest.mark.parametrize("value", ["0.5", "wide", "true"])
+def test_a_wrong_widening_is_refused(toy_config_file: Path, value: str) -> None:
+    """The second shape of a picture is 1 or more times wider."""
+    with pytest.raises(ValueError, match="data.preprocess.widen"):
+        load_config(str(toy_config_file), (f"data.preprocess.widen={value}",))
+
+
+@pytest.mark.parametrize("change", [
+    "train.scheduler.min_learning_rate=4e-5", "train.scheduler.min_learning_rate=1.0",
+    "train.scheduler.warmup_start_learning_rate=-0.1", "train.scheduler.warmup_epochs=1.5",
+])
+def test_a_wrong_scheduler_value_is_refused(toy_config_file: Path, change: str) -> None:
+    """The learning rates are between 0 and the highest one, written as numbers."""
+    with pytest.raises(ValueError, match="train.scheduler."):
         load_config(str(toy_config_file), (change,))

@@ -37,30 +37,43 @@ def make_optimizer(model: torch.nn.Module, settings: dict) -> torch.optim.Optimi
     return torch.optim.AdamW(groups, lr=settings["learning_rate"])
 
 
-def rate_factor(step: int, warmup: int, total: int) -> float:
+def rate_factor(step: int, warmup: int, total: int, start: float, floor: float) -> float:
     """Give the share of the learning rate to use at one step.
 
-        rate |    .--.
-             |   /     `--.
-             |  /          `--._
-             | /                `---   (warm-up, then a cosine slope)
-             +-------------------------> steps
+    "start" is the share before the first batch, and "floor" the lowest share,
+    reached at the end:
+
+        share
+          1 |           .--.
+            |          /    `--.
+            |         /         `--._
+      start |--------'               `---.___  floor
+            +------------------------------------> steps
+             <warm-up><-------- cosine -------->
     """
     progress: float = min(1.0, max(0.0, (step - warmup) / max(1, total - warmup)))
 
     if step < warmup:
-        return (step + 1) / warmup
-    return 0.01 + 0.99 * (1 + math.cos(math.pi * progress)) / 2
+        return start + (1 - start) * (step + 1) / warmup
+    return floor + (1 - floor) * (1 + math.cos(math.pi * progress)) / 2
 
 
 def make_scheduler(optimizer: torch.optim.Optimizer, settings: dict,
                    steps: int) -> torch.optim.lr_scheduler.LambdaLR:
-    """Create the schedule, where "steps" is the number of batches per epoch."""
-    warmup: int = settings["scheduler"]["warmup_epochs"] * steps
+    """Create the schedule, where "steps" is the number of batches per epoch.
+
+    "settings" is the section "train". Its learning rates become shares of
+    "optimizer.learning_rate", which is the highest one.
+    """
+    values: dict = settings["scheduler"]
+    highest: float = settings["optimizer"]["learning_rate"]
+    warmup: int = values["warmup_epochs"] * steps
     total: int = settings["epochs"] * steps
+    start: float = values.get("warmup_start_learning_rate", 0.0) / highest
+    floor: float = values.get("min_learning_rate", 0.01 * highest) / highest
 
     return torch.optim.lr_scheduler.LambdaLR(
-        optimizer, lambda step: rate_factor(step, warmup, total)
+        optimizer, lambda step: rate_factor(step, warmup, total, start, floor)
     )
 
 
@@ -143,7 +156,7 @@ def collect_batch(model: torch.nn.Module, batch: dict, config: dict,
                   clock: Stopwatch) -> tuple:
     """Give the losses, the predictions and the truths of one batch.
 
-    A picture which may have been squashed is read a second time, as on the final
+    A nearly square picture is read a second time, widened, as on the final
     machine (see "reading.py"). The computation of the losses is not timed,
     because the final machine does not need it.
     """
@@ -152,9 +165,9 @@ def collect_batch(model: torch.nn.Module, batch: dict, config: dict,
     values: dict = {"loss": loss.item(), **{key: value.item() for key, value in parts.items()}}
 
     found: list = clock.measure("decode", detect, model, outputs, config, clock)
-
     found = [surer_reading(model, path, first, frame, config, clock)
              for path, first, frame in zip(batch["paths"], found, batch["frames"])]
+
     clock.add_batch(batch)
     return values, found, truths_of(batch)
 

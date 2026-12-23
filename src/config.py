@@ -43,45 +43,52 @@ def check_sections(config: dict, path: Path) -> None:
 def check_data(data: dict) -> None:
     """Check that the sections about the pictures are inside "data"."""
     missing: list = [name for name in DATA_PARTS if not isinstance(data.get(name), dict)]
+    ratio: object = None
+    name: str = ""
 
     if missing:
         raise ValueError(f"The section data lacks these sections: {', '.join(missing)}.")
     if type(data["filter"].get("keep_empty")) is not bool:
         raise ValueError("The setting data.filter.keep_empty must be true or false.")
+    # Both can be left out (see "preprocess.py").
+    for name in ("square", "widen"):
+        ratio = data["preprocess"].get(name, 1)
+        if type(ratio) not in (int, float) or ratio < 1:
+            raise ValueError(f"The setting data.preprocess.{name} must be a number which "
+                             "is 1 or more.")
 
 
-def check_learning(data: dict, loss: dict) -> None:
-    """Check the two settings which help the model to learn faster.
+def check_learning(loss: dict) -> None:
+    """Check the setting which helps the model to give exact boxes.
 
-    Both can be left out, which switches them off.
+    "box_radius" can be left out, and it is then 0.
     """
-    shape: object = data["augment"].get("character_shape")
     radius: object = loss.get("box_radius", 0)
 
-    if shape is not None and (type(shape) not in (int, float) or shape <= 0):
-        raise ValueError("The setting data.augment.character_shape must be null or a "
-                         "number above 0.")
     if type(radius) is not int or radius < 0:
         raise ValueError("The setting train.loss.box_radius must be a whole number which "
                          "is 0 or more.")
 
 
-def check_restore(evaluation: dict) -> None:
-    """Check the second reading of the pictures which may be squashed.
+def check_scheduler(scheduler: dict, highest: float) -> None:
+    """Check the settings of the scheduler.
 
-    "eval.restore" can be left out or be null, which switches it off.
+    "highest" is "train.optimizer.learning_rate". The two other learning rates
+    can be left out.
     """
-    restore: object = evaluation.get("restore")
-    widen: object = restore.get("widen") if isinstance(restore, dict) else None
-    square: object = restore.get("square") if isinstance(restore, dict) else None
+    epochs: object = scheduler.get("warmup_epochs")
+    rate: object = None
+    name: str = ""
 
-    if restore is None:
-        return
-    if type(widen) not in (int, float) or widen <= 0:
-        raise ValueError("The setting eval.restore.widen must be a number above 0.")
-    if type(square) not in (int, float) or square < 1:
-        raise ValueError("The setting eval.restore.square must be a number which is 1 "
-                         "or more.")
+    if type(epochs) is not int or epochs < 0:
+        raise ValueError("The setting train.scheduler.warmup_epochs must be a whole number "
+                         "which is 0 or more.")
+    for name in ("warmup_start_learning_rate", "min_learning_rate"):
+        rate = scheduler.get(name, 0)
+        if type(rate) not in (int, float) or not 0 <= rate <= highest:
+            raise ValueError(f"The setting train.scheduler.{name} must be a number between 0 "
+                             f"and train.optimizer.learning_rate ({highest}). Write 0.00004 "
+                             "or 4.0e-5, because 4e-5 is read as a text.")
 
 
 def check_classifier(model: dict) -> None:
@@ -199,8 +206,8 @@ def load_config(path: str, overrides: tuple = ()) -> dict:
     check_data(config["data"])
     check_classifier(config["model"])
     check_train(config["train"])
-    check_learning(config["data"], config["train"]["loss"])
-    check_restore(config["eval"])
+    check_scheduler(config["train"]["scheduler"], config["train"]["optimizer"]["learning_rate"])
+    check_learning(config["train"]["loss"])
     check_rotation(config["train"]["checkpoint"])
     check_split(config["data"])
     config["data"]["class_names"] = read_class_names(

@@ -240,7 +240,7 @@ def test_the_model_learns_the_toy_shapes(toy_config_file: Path) -> None:
     folder: Path = Path(config["output"]["folder"])
     report: dict = {}
 
-    config["data"]["augment"].update(scale=[0.9, 1.0], stretch=[1.0, 1.0], rotation=3, shear=0,
+    config["data"]["augment"].update(scale=[0.9, 1.0], stretch=[1.0, 1.0], shear=0,
                              invert_probability=0.0)
     config["train"]["ema"]["decay"] = 0.95
     config["train"]["optimizer"]["learning_rate"] = 0.01

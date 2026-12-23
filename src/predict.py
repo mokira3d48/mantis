@@ -2,12 +2,14 @@
 
     python src/predict.py --config configs/numpr.yaml photo.jpg other.png
 
-    photo --> resized with margins --> cleaned --> model --> boxes on the photo
+    photo --> resized --> cleaned, with margins --> model --> boxes on the photo
                                                     ^
                      a nearly square photo is also read widened (see "reading.py")
 
 The settings file only gives the section "eval" and the output folder. All the
-rest comes from the saved model, so no dataset is needed.
+rest comes from the saved model, so no dataset is needed. The pictures are
+prepared exactly as in the validation and the final test. The training adds its
+random changes before these steps, and only the training does.
 """
 
 import argparse
@@ -18,14 +20,13 @@ import torch
 from loguru import logger
 from PIL import Image
 
-from checkpoint import load_file
+from checkpoint import load_file, load_model
 from config import read_yaml
 from console import use_loguru
 from decode import detect
-from evaluate import load_model
 from plots import draw_found
-from preprocess import (cleaning_size, frame_of, move_boxes, prepare_picture,
-                        read_grey)
+from preprocess import (fit_picture, frame_of, load_picture, move_boxes,
+                        prepare_picture)
 from reading import surer_reading
 from speed import Stopwatch
 
@@ -58,7 +59,7 @@ def read_characters(model: torch.nn.Module, path: str, config: dict) -> dict:
     from the left to the right. Only the sure characters are kept.
     """
     settings: dict = config["data"]["preprocess"]
-    image: Image.Image = read_grey(path, cleaning_size(settings))
+    image: Image.Image = fit_picture(load_picture(path, settings), settings)
     views: torch.Tensor = torch.from_numpy(prepare_picture(image, settings))[None]
     frame: np.ndarray = frame_of(image.size[::-1], settings)
     first: dict = detect(model, model(views), config)[0]

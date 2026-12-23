@@ -701,6 +701,8 @@ Now that you know where to look, here are the settings that you will change most
 | `train.optimizer.learning_rate` | 0.001 | It sets the size of the learning steps. |
 | `train.optimizer.weight_decay` | 0.02 | It gently keeps the numbers of the model small. |
 | `train.scheduler.warmup_epochs` | 3 | The learning rate rises during these first epochs. |
+| `train.scheduler.warmup_start_learning_rate` | 0.0 | The learning rate just before the first batch. |
+| `train.scheduler.min_learning_rate` | 0.00004 | The lowest learning rate, reached at the end of the training. |
 | `train.ema.decay` | 0.998 | It sets how smooth the saved copy of the model is. |
 | `train.checkpoint.resume` | `true` | The saved training is continued. Without a checkpoint, a new one starts. |
 | `train.checkpoint.start_from` | `runs/numpr_partial_v1/best.pt` | It names the saved model from which a new training starts. |
@@ -794,7 +796,7 @@ Now that you can use the model, here is where each part of the code lives.
   |   |-- dataset.py         It serves the pictures and the labels.
   |   |-- filtering.py       It leaves out bad pictures and writes the caches.
   |   |-- labels.py          It reads the label files and checks them.
-  |   |-- augment.py         It turns, stretches and dirties the training pictures.
+  |   |-- augment.py         It slants, zooms and dirties the training pictures. It turns none.
   |   |-- preprocess.py      It cleans each picture.
   |   |-- samples.py         It draws the pictures as the model receives them.
   |   |-- model.py           It describes the network.

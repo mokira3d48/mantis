@@ -4,12 +4,19 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
-from augment import widening
+import dataset
 from config import load_config
 from dataset import CharDataset, build_loader, split_by_source, split_test_set
 from filtering import filter_folder
 from labels import parse_line, read_label
+from preprocess import fit_picture, load_picture, prepare_picture
+
+# With these settings, the training makes no random change to a picture.
+STILL = tuple(f"data.augment.{name}" for name in (
+    "scale=[1, 1]", "stretch=[1, 1]", "shear=0", "brightness=0", "contrast=0",
+    "noise=0", "invert_probability=0", "blur_probability=0"))
 
 
 def test_a_box_line_is_read() -> None:
@@ -71,25 +78,45 @@ def test_training_pictures_change(toy_config_file: Path, toy_root: Path) -> None
     assert not np.array_equal(dataset[0]["image"].numpy(), dataset[0]["image"].numpy())
 
 
-def test_a_squashed_picture_is_widened_until_its_characters_look_natural() -> None:
-    """In a square picture, characters of width / height 0.25 are widened 2.6 times."""
-    label: np.ndarray = np.array([[0, 0.1, 0.3, 0.15, 0.5], [1, 0.4, 0.3, 0.45, 0.5]])
+def write_one_picture(folder: Path, size: tuple) -> Path:
+    """Write one noisy picture of this size, with its label file."""
+    path: Path = folder / "images" / "one.png"
+    noise: np.ndarray = np.random.default_rng(0).integers(0, 256, size[::-1]).astype(np.uint8)
 
-    assert widening(label, 640, 640, 0.65) == pytest.approx(2.6)
-    # The same boxes in a wide picture are already natural, and nothing is narrowed.
-    assert widening(label, 1920, 640, 0.65) == 1.0
-    # A very narrow file is widened 5 times at most.
-    assert widening(label, 100, 640, 0.65) == 5.0
-    assert widening(label, 640, 640, None) == 1.0
-    assert widening(label[:0], 640, 640, 0.65) == 1.0
+    path.parent.mkdir()
+    (folder / "labels").mkdir()
+    Image.fromarray(noise).save(path)
+    (folder / "labels" / "one.txt").write_text("0 0.5 0.5 0.25 0.5")
+    return path
 
 
-def test_only_the_training_widens_its_pictures(toy_config_file: Path, toy_root: Path) -> None:
-    """The final machine has no boxes, so the validation keeps the pictures."""
+@pytest.mark.parametrize("size", [(300, 90), (90, 300), (200, 200), (640, 640), (200, 195),
+                                  (60, 60), (60, 20)])
+def test_the_preprocessing_is_the_same_everywhere(toy_config_file: Path, tmp_path: Path,
+                                                  size: tuple) -> None:
+    """Without random changes, the training gives exactly the values of the tests."""
+    config: dict = load_config(str(toy_config_file), STILL)
+    settings: dict = config["data"]["preprocess"]
+    path: Path = write_one_picture(tmp_path, size)
+    studied: dict = CharDataset([path], config, True)[0]
+    tested: dict = CharDataset([path], config, False)[0]
+    # The steps of the final machine.
+    used: np.ndarray = prepare_picture(fit_picture(load_picture(path, settings), settings),
+                                       settings)
+
+    assert np.array_equal(studied["image"].numpy(), used)
+    assert np.array_equal(tested["image"].numpy(), used)
+    assert np.allclose(studied["boxes"].numpy(), tested["boxes"].numpy(), atol=1e-4)
+    assert np.array_equal(studied["frame"], tested["frame"])
+
+
+def test_only_the_training_makes_new_photos(toy_config_file: Path, toy_root: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """The validation and the final test never call the augmentation."""
+    config: dict = load_config(str(toy_config_file))
     paths: list = sorted((toy_root / "train" / "images").iterdir())
-    wanted: tuple = ("data.augment.character_shape=0.65",)
-    config: dict = load_config(str(toy_config_file), wanted)
-    training: CharDataset = CharDataset(paths, config, True)
+    calls: list = []
 
-    assert max(training.widen) > 1.5 and min(training.widen) >= 1.0
-    assert set(CharDataset(paths, config, False).widen) == {1.0}
+    monkeypatch.setattr(dataset, "new_photo", lambda *values: calls.append(values) or values)
+    assert CharDataset(paths, config, False)[0]["image"].shape == (1, 128, 128)
+    assert not calls

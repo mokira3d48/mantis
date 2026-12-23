@@ -8,6 +8,7 @@
 The filter is written in "filtering.py" and the label files are read by "labels.py".
 """
 
+import math
 import time
 from pathlib import Path
 
@@ -16,12 +17,90 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
-from augment import (change_light, clip_boxes, lose_details, random_matrix,
-                     transform_boxes, warp_image, widening)
+from augment import clip_boxes, new_photo
 from filtering import filter_folder
 from labels import label_path, read_label
-from preprocess import (cleaning_size, extract_ink, frame_of, prepare_picture, read_grey,
-                        shrink, stack_views)
+from preprocess import (NEARLY_SQUARE, WIDENING, fit_picture, frame_of, is_nearly_square,
+                        load_picture, load_size, prepare_picture)
+
+# The width of an upright character is about this share of its height.
+NATURAL_SHAPE = 0.55
+# A nearly square picture is never widened more than this many times.
+WIDEST = 5.0
+# Below this widening, a square picture looks natural enough to stay as it is.
+ALMOST_NATURAL = 1.2
+
+
+def line_slope(boxes: np.ndarray) -> float:
+    """Give the usual slope of the lines of writing, without its sign.
+
+    Each box is joined to the next box on its right on the same line:
+
+        [B]--[G]--[6]            a level line: the slope is 0
+
+        [B]
+           `--[G]                a tilted line: the slope is not 0
+                 `--[6]
+    """
+    centres: np.ndarray = (boxes[:, :2] + boxes[:, 2:]) / 2
+    height: float = float(np.median(boxes[:, 3] - boxes[:, 1]))
+    # "steps[i, j]" goes from the centre of box i to the centre of box j.
+    steps: np.ndarray = centres[None] - centres[:, None]
+    right: np.ndarray = (steps[..., 0] > 0) & (np.abs(steps[..., 1]) < 0.6 * height)
+    nearest: np.ndarray = np.where(right, steps[..., 0], np.inf).argmin(axis=1)
+    chosen: np.ndarray = steps[np.arange(len(boxes)), nearest][right.any(axis=1)]
+
+    return abs(float(np.median(chosen[:, 1] / chosen[:, 0]))) if len(chosen) else 0.0
+
+
+def squash_factor(boxes: np.ndarray) -> float:
+    """Estimate how many times a picture was made narrower, from its boxes.
+
+    "boxes" are in pixels. An upright character has the natural shape. The box of
+    a tilted character is wider, so the tilt must be taken into account:
+
+        upright (w x h)      tilted by the angle a
+          +----+               +--------+
+          | B  |               |   / B /|     width  = w cos a + h sin a
+          |    |               |  /   / |     height = w sin a + h cos a
+          +----+               +--------+
+    """
+    sides: np.ndarray = np.maximum(boxes[:, 2:] - boxes[:, :2], 1e-6)
+    shape: float = float(np.median(sides[:, 0] / sides[:, 1]))
+    slope: float = line_slope(boxes)
+    factor: float = NATURAL_SHAPE / shape
+    angle: float = 0.0
+    expected: float = 0.0
+
+    # The angle depends on the factor, so both are refined a few times.
+    for _ in range(6):
+        # Widening a picture flattens the slopes of its lines.
+        angle = math.atan(min(slope / max(factor, 1.0), 0.8))
+        expected = ((NATURAL_SHAPE * math.cos(angle) + math.sin(angle))
+                    / (NATURAL_SHAPE * math.sin(angle) + math.cos(angle)))
+        factor = expected / shape
+    return factor
+
+
+def natural_widening(size: tuple, shares: np.ndarray, settings: dict) -> float:
+    """Choose how much to widen a training picture: only the training can.
+
+    "size" is (width, height) of the loaded picture, and "shares" holds its boxes
+    as shares of it. The result is between 1 and "WIDEST":
+
+        narrow characters, as squashed       ||||   -->  B G 6 1   widened
+        characters of a natural shape        B G 6 1             left as they are
+
+    Pictures were squashed by very different amounts, so each one gets its own
+    value. Only a nearly square picture can be widened.
+    """
+    factor: float = 1.0
+
+    if (settings.get("widen", WIDENING) == 1 or not len(shares)
+            or not is_nearly_square(size, settings)):
+        return 1.0
+    factor = min(squash_factor(shares * np.tile(size, 2)), WIDEST)
+    return factor if factor >= ALMOST_NATURAL else 1.0
 
 
 def source_name(path: Path) -> str:
@@ -69,17 +148,6 @@ def split_test_set(data: dict) -> tuple:
     return final, validation
 
 
-def widening_of(path: Path, label: np.ndarray, shape: float | None) -> float:
-    """Tell how many times one training picture must be widened.
-
-    Only the head of the file is read, which gives the size of the picture.
-    """
-    if not shape:
-        return 1.0
-    with Image.open(path) as image:
-        return widening(label, *image.size, shape)
-
-
 class CharDataset(Dataset):
     """Give cleaned pictures with the boxes and the classes of their characters."""
 
@@ -91,12 +159,10 @@ class CharDataset(Dataset):
         self.paths = list(paths)
         self.training = training
         self.settings = config["data"]["preprocess"]
-        self.augment = {**config["data"]["augment"], "size": cleaning_size(self.settings)}
+        # The new photos of the training have the size of a loaded picture.
+        self.augment = {**config["data"]["augment"], "size": load_size(self.settings),
+                        "square": self.settings.get("square", NEARLY_SQUARE)}
         self.labels = [read_label(label_path(path)) for path in self.paths]
-        # Only the training widens the pictures: the final machine has no boxes.
-        shape: float | None = self.augment.get("character_shape") if training else None
-        self.widen = [widening_of(path, label, shape)
-                      for path, label in zip(self.paths, self.labels)]
 
     def __len__(self) -> int:
         """Give the number of pictures."""
@@ -119,50 +185,65 @@ class CharDataset(Dataset):
     def read_stages(self, index: int) -> tuple:
         """Give the two stages of one picture, with its boxes and its classes.
 
-            file --> [framing] --> grey picture --> [cleaning] --> views for the network
+            file --> loaded grey --> [new photo] --> preprocessing --> views
+                                     training only   shape, blur,
+                                                     threshold, margins
 
-        The result is (grey picture, views, boxes, classes). The grey picture has the
-        size of the cleaning, which is "detail" times the size of the model. A
-        training picture is changed at random during the framing, and its grey
-        picture fills the whole square. Another grey picture is only resized, so one
-        of its sides can be shorter than the square. The views are full squares of
-        the size of the model, and the boxes are given in their pixels.
+        The result is (grey picture, views, boxes, classes). The grey picture fits the
+        square of the cleaning: it fills it when the picture is nearly square, and
+        one of its sides is shorter otherwise. The views are full squares of the
+        size of the model, with the picture in the middle, and the boxes are given
+        in their pixels.
+
+        Only the new photo is special to the training. It comes before all the
+        preprocessing, which is the same everywhere. A nearly square picture may
+        have been squashed (see "preprocess.py"): the training computes its
+        widening from its boxes (see "natural_widening"), and the others start
+        with the picture as it is. The new photo is told that widening, so that
+        it slants the writing as it would slant a real plate.
         """
-        image: Image.Image = read_grey(self.paths[index], cleaning_size(self.settings),
-                                       self.widen[index])
-        label: np.ndarray = self.labels[index]
-        boxes: np.ndarray = label[:, 1:] * np.array(image.size * 2, dtype=np.float32)
-        classes: np.ndarray = label[:, 0].astype(np.int64)
-        grey: np.ndarray = np.empty(0)
+        picture: Image.Image = load_picture(self.paths[index], self.settings)
+        shares: np.ndarray = self.labels[index][:, 1:]
+        classes: np.ndarray = self.labels[index][:, 0].astype(np.int64)
+        # The boxes of the file tell the shape before the new photo turns them.
+        widen: float = (natural_widening(picture.size, shares, self.settings)
+                        if self.training else 1.0)
+        fitted: Image.Image = None
+        frame: np.ndarray = None
+        boxes: np.ndarray = None
 
         if self.training:
-            return self.changed_sample(image, boxes, classes)
-        grey = np.asarray(image, dtype=np.float32) / 255.0
+            picture, shares = self.changed_picture(picture, shares, widen)
+        fitted = fit_picture(picture, self.settings, widen)
+        frame = frame_of(fitted.size[::-1], self.settings)
+        boxes = (shares * np.tile(frame[2:], 2)).astype(np.float32)
+        if self.training:
+            boxes, classes = self.visible_boxes(boxes, classes, frame)
         # The boxes follow the picture into the middle of the square.
-        boxes = boxes / self.settings.get("detail", 1)
-        boxes = boxes + np.tile(frame_of(grey.shape, self.settings)[:2], 2)
-        return grey, prepare_picture(image, self.settings), boxes, classes
+        return (np.asarray(fitted, dtype=np.float32) / 255.0,
+                prepare_picture(fitted, self.settings), boxes + np.tile(frame[:2], 2), classes)
 
-    def changed_sample(self, image: Image.Image, boxes: np.ndarray, classes: np.ndarray) -> tuple:
-        """Make a new random version of a picture and of its boxes.
+    def changed_picture(self, picture: Image.Image, shares: np.ndarray, widen: float) -> tuple:
+        """Make a random new photo of a loaded picture, before any preprocessing.
 
-        The result has the same four parts as the one of "read_stages".
+        "widen" is the widening which the preprocessing will give to the photo.
+        The photo is not widened here: the value only guides its slant (see
+        "linear_part" in "augment.py").
+        The result is (photo, boxes as shares of the photo).
         """
         # The seed comes from PyTorch, so each worker and each epoch differ.
         rng: np.random.Generator = np.random.default_rng(int(torch.randint(2**31, (1,))))
-        size: int = cleaning_size(self.settings)
-        detail: int = self.settings.get("detail", 1)
-        matrix: np.ndarray = random_matrix(rng, self.augment, *image.size)
-        grey: np.ndarray = warp_image(image, matrix, size, int(rng.integers(0, 256)))
-        inside: np.ndarray = warp_image(Image.new("L", image.size, 255), matrix, size, 0)
-        lit: np.ndarray = change_light(lose_details(grey, rng, self.augment), rng, self.augment)
-        paper: np.ndarray = (inside > 0.5).astype(np.float32)
-        ink: np.ndarray = shrink(extract_ink(lit, self.settings) * paper, detail)
-        moved, keep = clip_boxes(transform_boxes(boxes, matrix) / detail,
-                                 self.settings["input_size"])
 
-        # Everything outside the moved picture is paper, as during the tests.
-        return lit, stack_views(lit, paper, ink, self.settings), moved[keep], classes[keep]
+        return new_photo(picture, shares, rng, {**self.augment, "widen": widen})
+
+    def visible_boxes(self, boxes: np.ndarray, classes: np.ndarray, frame: np.ndarray) -> tuple:
+        """Keep the characters which can still be read in a new photo.
+
+        "boxes" are in pixels of the model, counted from the corner of the picture.
+        """
+        clipped, keep = clip_boxes(boxes, self.settings["input_size"], frame[2:])
+
+        return clipped[keep], classes[keep]
 
 
 def collate(samples: list) -> dict:

@@ -4,16 +4,30 @@
                                                                        |
                                   a square of ink (1) and paper (0) <--+
 
-The resize keeps the proportions, so the picture is not deformed. It is placed in
-the middle of the square, and white margins fill the rest:
+A nearly square picture is enlarged or reduced to the whole square. A rectangular
+one keeps its proportions, so that it is not deformed, and margins fill the rest:
 
-    +-----------------------+
-    |       margin          |
-    |  +-----------------+  |
-    |  |     picture     |  |
-    |  +-----------------+  |
-    |       margin          |
-    +-----------------------+
+     nearly square                      rectangular
+    +-----------------------+          +-----------------------+
+    |                       |          |        margin         |
+    |        picture        |          |  +-----------------+  |
+    |       fills the       |          |  |     picture     |  |
+    |     whole square      |          |  +-----------------+  |
+    |                       |          |        margin         |
+    +-----------------------+          +-----------------------+
+
+Most NumPR training pictures were squashed into squares before we received them,
+and such pictures may also arrive in use. So a nearly square picture has a second
+shape, which is widened "widen" times:
+
+    nearly square --+--> first reading:  as it is, it fills the square
+                    +--> second reading: widened, so it gets margins
+
+The validation, the final test and the final machine read both, and keep the one
+of which the model is surer (see "reading.py"). The training knows the answers, so
+it computes the widening of each picture from its boxes (see "dataset.py"). The
+steps themselves are the same, and they are all here. This module never uses a box
+of the answers.
 
 With "detail" set to 2, the picture is cleaned at twice the size of the model,
 then each group of 2 x 2 pixels becomes their mean. A thin stroke survives as a
@@ -25,7 +39,14 @@ The network can receive up to three views of the same picture:
     "contrast"  each pixel compared with its area: shadows and faint ink disappear
     "edges"     how fast the contrast changes: the same for dark or pale writing
 
-The same steps are used for training, for tests and on the final machine.
+The training, the validation, the final test and the final machine all use the
+same steps:
+
+    file --> load_picture --> fit_picture --> prepare_picture --> views
+             (grey)           (the shape)     (blur, threshold, margins)
+
+Only the training adds its random new photo, between the first two steps, before
+all the preprocessing (see "augment.py").
 """
 
 import numpy as np
@@ -33,6 +54,12 @@ from PIL import Image
 
 # This small amount stops a flat area, which only holds noise, from being enlarged.
 CONTRAST_FLOOR = 0.03
+# Unless "square" says otherwise in the settings, a picture whose long side is at
+# most this many times the short one is nearly square.
+NEARLY_SQUARE = 1.05
+# Unless "widen" says otherwise, the second shape of a nearly square picture is
+# this many times wider. 1 gives no second shape.
+WIDENING = 2.5
 
 
 def fit_size(width: int, height: int, size: int) -> tuple:
@@ -45,20 +72,51 @@ def fit_size(width: int, height: int, size: int) -> tuple:
     return scale, max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def read_grey(path: str, size: int, widen: float = 1.0) -> Image.Image:
-    """Open a picture in grey levels and resize it to fit inside the square.
-
-    "widen" stretches the width first. It is only used by the training, for the
-    pictures which were squashed (see "widening" in "augment.py").
-    """
+def read_grey(path: str, size: int) -> Image.Image:
+    """Open a picture in grey levels and resize it to fit inside the square."""
     image: Image.Image = Image.open(path)
     new_size: tuple = ()
 
     # A JPEG file can be decoded directly at a smaller size, which saves time.
     image.draft("L", (size, size))
     image = image.convert("L")
-    new_size = fit_size(round(image.width * widen), image.height, size)[1:]
+    new_size = fit_size(image.width, image.height, size)[1:]
     return image.resize(new_size, Image.BILINEAR)
+
+
+def is_nearly_square(size: tuple, settings: dict) -> bool:
+    """Tell whether a picture of this (width, height) is nearly square."""
+    return max(size) <= settings.get("square", NEARLY_SQUARE) * min(size)
+
+
+def load_size(settings: dict) -> int:
+    """Give the longest side of a loaded picture.
+
+    It is half as large again as the cleaning square, so that a new photo of the
+    training loses few details.
+    """
+    return cleaning_size(settings) * 3 // 2
+
+
+def load_picture(path: str, settings: dict) -> Image.Image:
+    """Open a picture file in grey levels: the first step, everywhere."""
+    return read_grey(path, load_size(settings))
+
+
+def fit_picture(picture: Image.Image, settings: dict, widen: float = 1.0) -> Image.Image:
+    """Resize a loaded picture for the cleaning square.
+
+    A nearly square picture takes the whole square, without any margin. Another
+    one keeps its proportions, and its longest side takes the side of the square.
+    "widen" other than 1 asks for the second shape: the picture is first widened
+    this many times, so it gets margins as any rectangular picture does.
+    """
+    size: int = cleaning_size(settings)
+    new_size: tuple = fit_size(round(picture.width * widen), picture.height, size)[1:]
+
+    if widen == 1 and is_nearly_square(picture.size, settings):
+        new_size = (size, size)
+    return picture.resize(new_size, Image.BILINEAR)
 
 
 def gaussian_blur(grey: np.ndarray) -> np.ndarray:
@@ -132,11 +190,11 @@ def frame_of(shape: tuple, settings: dict) -> np.ndarray:
     return np.array([left, top, width / detail, height / detail], dtype=np.float32)
 
 
-def frame_for(width: int, height: int, settings: dict) -> np.ndarray:
-    """Tell where a picture file of this size goes in the square of the model."""
-    new_width, new_height = fit_size(width, height, cleaning_size(settings))[1:]
+def frame_for(path: str, settings: dict) -> np.ndarray:
+    """Tell where a picture file goes in the square of the model (see "frame_of")."""
+    fitted: Image.Image = fit_picture(load_picture(path, settings), settings)
 
-    return frame_of((new_height, new_width), settings)
+    return frame_of(fitted.size[::-1], settings)
 
 
 def move_boxes(boxes: np.ndarray, source: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -226,7 +284,7 @@ def stack_views(grey: np.ndarray, inside: np.ndarray, ink: np.ndarray,
 def prepare_picture(image: Image.Image, settings: dict) -> np.ndarray:
     """Apply all the steps to a grey picture that already fits the cleaning square.
 
-    The picture comes from "read_grey(path, cleaning_size(settings))". The result
+    The picture comes from "fit_picture(load_picture(path, settings), settings)". The result
     has one square of "input_size" pixels for each view, ready for the model.
     """
     grey: np.ndarray = np.asarray(image, dtype=np.float32) / 255.0

@@ -76,8 +76,6 @@ def shrink_settings(config: dict, root: Path, output: Path) -> dict:
                           train_data=str(root / "train"),
                           test_data=str(root / "test"), sample_pictures=2)
     config["data"]["preprocess"].update(input_size=128, window=31)
-    # The toy bars are narrow on purpose, so they must not be widened.
-    config["data"]["augment"].update(character_shape=None)
     config["model"].update(channels=[8, 16, 16, 32, 32], blocks=[1, 2, 2, 1],
                            neck_channels=16, max_detections=16,
                            classifier={"hidden": 32, "dropout": 0.1})

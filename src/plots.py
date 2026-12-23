@@ -211,7 +211,7 @@ def draw_example(picture: str, prediction: dict, settings: dict, names: list, pa
     width, height = Image.open(picture).size
     shown: np.ndarray = prediction["scores"] >= settings["score_threshold"]
     boxes: np.ndarray = move_boxes(prediction["boxes"][shown],
-                                   frame_for(width, height, settings),
+                                   frame_for(picture, settings),
                                    np.array([0, 0, width, height]))
 
     draw_found(picture, {"boxes": boxes, "scores": prediction["scores"][shown],
@@ -227,7 +227,7 @@ def render_picture(picture: str, prediction: dict, truth: dict, config: dict,
     "eval.score_threshold" are hidden.
     """
     image: Image.Image = Image.open(picture).convert("RGB")
-    frame: np.ndarray = frame_for(*image.size, config["data"]["preprocess"])
+    frame: np.ndarray = frame_for(picture, config["data"]["preprocess"])
     target: np.ndarray = np.array([0, 0, *image.size])
     shown: np.ndarray = prediction["scores"] >= config["eval"]["score_threshold"]
     names: list = [(config["data"]["class_names"][label],) for label in prediction["labels"][shown]]
