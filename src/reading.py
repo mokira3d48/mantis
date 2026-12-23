@@ -21,6 +21,7 @@ import torch
 from PIL import Image
 
 from decode import detect
+from hardware import as_input
 from preprocess import (WIDENING, fit_picture, frame_of, load_picture, move_boxes,
                         prepare_picture)
 from speed import Stopwatch
@@ -46,7 +47,7 @@ def read_widened(model: torch.nn.Module, path: str, config: dict, clock: Stopwat
     loaded: Image.Image = clock.measure("prepare", load_picture, path, settings)
     image: Image.Image = clock.measure("prepare", fit_picture, loaded, settings, widen)
     views: np.ndarray = clock.measure("prepare", prepare_picture, image, settings)
-    outputs: dict = clock.measure("model", model, torch.from_numpy(views)[None])
+    outputs: dict = clock.measure("model", model, as_input(views, model))
     found: list = clock.measure("decode", detect, model, outputs, config, clock)
 
     return found[0], frame_of(image.size[::-1], settings)

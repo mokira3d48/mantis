@@ -24,6 +24,7 @@ from torchinfo import summary
 from config import load_config
 from console import use_loguru
 from dataset import CharDataset, split_test_set
+from hardware import device_of
 from model import CharNet, build_model
 
 COLUMNS = ("input_size", "output_size", "num_params", "kernel_size")
@@ -68,7 +69,7 @@ def describe_model(model: CharNet, sample: dict) -> str:
     whole.train(model.training)
     table = str(summary(
         whole, input_data=data, depth=DEPTH, col_names=COLUMNS,
-        col_width=18, row_settings=("var_names",), device="cpu", verbose=0,
+        col_width=18, row_settings=("var_names",), device=device_of(model), verbose=0,
     ))
     return (f"The table is measured on the picture {Path(sample['path']).name}, "
             f"which holds {len(sample['boxes'])} characters.\n{table}")

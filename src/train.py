@@ -32,6 +32,7 @@ from dataset import build_loader, split_test_set
 from engine import (make_ema, make_optimizer, make_scheduler, train_one_epoch,
                     validate)
 from filtering import filter_folder
+from hardware import choose_device, describe_device, device_of
 from history import write_history
 from model import build_model
 from plots import plot_history, render_epoch
@@ -69,8 +70,13 @@ def prepare_data(config: dict) -> tuple:
 
 
 def create_run(config: dict, steps: int) -> dict:
-    """Create the model and everything that changes during the training."""
-    model: torch.nn.Module = build_model(config)
+    """Create the model and everything that changes during the training.
+
+    The model is built on the processor and then moved, so it starts with the
+    same numbers on every machine.
+    """
+    device: torch.device = choose_device(config["train"].get("device", "auto"))
+    model: torch.nn.Module = build_model(config).to(device)
     optimizer: torch.optim.Optimizer = make_optimizer(model, config["train"]["optimizer"])
 
     return {
@@ -194,6 +200,7 @@ def announce(run: dict, loaders: tuple, config: dict, folder: Path) -> None:
     rotation: str = ("Every checkpoint is kept." if keep is None else
                      f"Old checkpoints are deleted, and the newest {keep} are kept.")
 
+    logger.info(f"The model computes on {describe_device(device_of(run['model']))}.")
     logger.info(
         f"We train a model of {count} parameters. There are {config['train']['epochs']} epochs "
         f"of {len(loaders[0])} batches, and {run['epoch']} epochs are already done."

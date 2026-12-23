@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from augment import clip_boxes, new_photo
 from filtering import filter_folder
+from hardware import choose_device
 from labels import label_path, read_label
 from preprocess import (NEARLY_SQUARE, WIDENING, fit_picture, frame_of, is_nearly_square,
                         load_picture, load_size, prepare_picture)
@@ -275,4 +276,6 @@ def build_loader(paths: list, config: dict, training: bool) -> DataLoader:
         dataset, batch_size=batch_size, shuffle=training, num_workers=workers,
         collate_fn=collate, drop_last=training and len(dataset) > batch_size,
         persistent_workers=workers > 0,
+        # Memory which the system cannot move is copied faster to a graphics card.
+        pin_memory=choose_device(config["train"].get("device", "auto")).type == "cuda",
     )

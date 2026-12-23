@@ -52,6 +52,8 @@ The labels of the graphs use the **DejaVu** fonts, which come with Matplotlib. T
 
 The names written on the pictures use the **Aileron** font of Sora Sagano, which comes inside Pillow. It is published under CC0-1.0, which allows commercial use, according to [Font Squirrel](https://www.fontsquirrel.com/fonts/aileron) and [Fontsource](https://fontsource.org/fonts/aileron/about). We found these pages by a web search and did not read the licence file of the author.
 
+PyTorch comes in one version for each kind of graphics card. To check the install commands of the [Makefile](../Makefile), we read the package lists of PyTorch, such as the list for [ROCm 7.2](https://download.pytorch.org/whl/rocm7.2/torch/).
+
 The libraries give us tools, and the next section gives the origin of the ideas.
 
 ## 3. The published methods

@@ -12,7 +12,23 @@ The times are added as if the parts ran one after another.
 
 import time
 
+import torch
+
 PARTS = ("prepare", "model", "decode")
+
+
+def exact_time() -> float:
+    """Give the time, after the graphics card has finished what it was asked.
+
+    A card works on its own: the program goes on before the card has finished.
+    Without this wait, a part would look faster than it is.
+
+        program:  ask the card --> wait here --> read the clock
+        card:          <------ computes ------>
+    """
+    if torch.cuda.is_initialized():
+        torch.cuda.synchronize()
+    return time.perf_counter()
 
 
 class Stopwatch:
@@ -36,10 +52,10 @@ class Stopwatch:
         When the function measures another part itself, that time is not
         counted twice.
         """
-        start: float = time.perf_counter()
+        start: float = exact_time()
         before: float = sum(self.seconds.values())
         result = function(*values)
-        spent: float = time.perf_counter() - start
+        spent: float = exact_time() - start
         inner: float = sum(self.seconds.values()) - before
 
         self.seconds[part] += spent - inner

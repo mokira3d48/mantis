@@ -195,7 +195,7 @@ You need the following things.
 - You need a computer with Linux. The project was tested only on Linux.
 - You need [uv](https://docs.astral.sh/uv/getting-started/installation/), a tool that installs Python and its libraries.
 - You need a copy of this project folder. Open a terminal inside it, because **every command on this page starts from the root folder of the project**.
-- You do not need a graphics card. The code runs on the processor only.
+- You do not need a graphics card. If your computer has one, from Nvidia or from AMD, the training can use it, as the next part explains.
 
 ### 2. Install Dependencies
 
@@ -215,8 +215,20 @@ uv pip install --python .venv/bin/python -r requirements.txt
 
 Both ways create a folder named `.venv`, which holds the Python and the libraries of this project. You do not need to activate it, because the commands below call `.venv/bin/python` directly.
 
+Now suppose that your computer has a graphics card. A **graphics card**, or GPU, is a second chip which does many small computations at the same time. In that case, run **one** of these commands instead of `make install`. Both install the same version of PyTorch as `make install`, but built for your card.
+
+```
+  your computer has         type this command        PyTorch drives the card with
+  -------------------       --------------------     ----------------------------
+  no graphics card     -->  make install             (there is no card to drive)
+  a card from Nvidia   -->  make cuda_install        CUDA
+  a card from AMD      -->  make rocm_install        ROCm 7.2
+```
+
+These two commands create the folder `.venv` again. If your `.venv` already holds a PyTorch 2.14.0 which suits your card, you can keep it, because `requirements.txt` accepts it.
+
 > [!IMPORTANT]
-> The `Makefile` comes from another project named Mantis. Only `make install` and `make unit_tests` are useful here. Do **not** use `make backbone_weights`, because those weights were learned on ImageNet, whose pictures are limited to non-commercial research.
+> The `Makefile` comes from another project named Mantis. Only the three install commands above and `make unit_tests` are useful here. Do **not** use `make backbone_weights`, because those weights were learned on ImageNet, whose pictures are limited to non-commercial research.
 
 ### 3. Get the Dataset
 
@@ -331,7 +343,7 @@ Let us make sure that everything works. The first command runs the automatic che
 .venv/bin/python src/complexity.py
 ```
 
-The first command should end with `272 passed` after a few minutes. It draws its own small pictures, so it does not need the dataset. The second command needs the dataset, and it should show a total of 48.07 million operations.
+The first command should report its tests as `passed` after a few minutes. It draws its own small pictures, so it does not need the dataset. With a graphics card, these checks also train on the card. The second command needs the dataset, and it should show a total of 48.07 million operations.
 
 Your project is ready, so let us use it.
 
@@ -454,6 +466,21 @@ At the end of every epoch, the program does the following work.
 ```
 
 *Figure 15. The work of one epoch. The settings ask for 60 epochs.*
+
+Before we look at the messages, let us see where all this work happens. The setting `train.device` says where the model computes. With `auto`, the program takes the graphics card when PyTorch sees one, and the processor when it sees none.
+
+```
+  PROCESSOR                                    GRAPHICS CARD
+  reads and cleans the pictures
+              |
+              +------- one batch of pictures ------> the model answers
+                                                     the errors are measured
+  draws the curves and the boxes                     the model is corrected
+              ^                                               |
+              +------- the scores and the boxes <-------------+
+```
+
+The training tells you which one it uses, in a line which begins with `The model computes on`. The final test and the prediction follow the same setting. The pictures are still read and cleaned by the processor. Your model is small, so the card may spend part of its time waiting for them. If so, try a larger value of `train.loader.workers`.
 
 All messages are written with Loguru. On the screen, each one starts with its level and the part of the code that writes it, such as `success [train]:`. Spaces follow the short levels, such as `info`, so that every `[` starts in the same column. The training also copies them to the file `train.log`, where each one starts with the date and the time.
 
@@ -666,7 +693,7 @@ All the settings are in [configs/numpr.yaml](configs/numpr.yaml). Each part of t
      `-- filter                  which pictures are left out
    model                         the network
      `-- classifier              its neurons and its dropout
-   train                         the epochs, the seed and the processor
+   train                         the epochs, the seed and where to compute
      |-- loader                  the batches and the helpers
      |-- optimizer               how the model is corrected
      |-- scheduler               how the learning rate changes
@@ -697,6 +724,7 @@ Now that you know where to look, here are the settings that you will change most
 | `model.classifier.dropout` | 0.1 | It is the share of these neurons switched off at random while the model learns. |
 | `model.max_detections` | 128 | It is the largest number of characters found in one picture. |
 | `train.epochs` | 60 | It sets the number of epochs. |
+| `train.device` | `auto` | It says where the model computes: `auto`, `cpu`, `cuda` or `rocm`. |
 | `train.loader.batch_size` | 48 | It sets how many pictures are learned at the same time. |
 | `train.optimizer.learning_rate` | 0.001 | It sets the size of the learning steps. |
 | `train.optimizer.weight_decay` | 0.02 | It gently keeps the numbers of the model small. |
@@ -793,6 +821,7 @@ Now that you can use the model, here is where each part of the code lives.
   |   |-- architecture.py    It shows every layer of the network.
   |   |
   |   |-- config.py          It reads the settings.
+  |   |-- hardware.py        It chooses the processor or the graphics card.
   |   |-- dataset.py         It serves the pictures and the labels.
   |   |-- filtering.py       It leaves out bad pictures and writes the caches.
   |   |-- labels.py          It reads the label files and checks them.

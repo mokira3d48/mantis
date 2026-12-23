@@ -27,6 +27,7 @@ from config import load_config
 from console import log_to_file, use_loguru
 from dataset import build_loader, split_test_set
 from engine import collect
+from hardware import choose_device, describe_device
 from metrics import confusion_matrix, evaluate
 from plots import draw_example, plot_class_ap, plot_confusion, plot_pr_curve
 from progress import final_report
@@ -105,6 +106,7 @@ def best_validation(folder: Path, weights: Path) -> dict:
 def run_test(config: dict, weights: Path) -> dict:
     """Test a saved model on the test pictures and write the report."""
     model, config = load_model(weights, config)
+    model = model.to(choose_device(config["train"].get("device", "auto")))
     folder: Path = Path(config["output"]["folder"]) / "test"
     loader: DataLoader = prepare_test(config, folder)
     values, predictions, truths = collect(model, loader, config, "Test")
@@ -131,6 +133,8 @@ def main() -> None:
     record: int = log_to_file(Path(config["output"]["folder"]) / "test" / "test.log")
 
     torch.set_num_threads(config["train"]["threads"])
+    logger.info("The test computes on "
+                f"{describe_device(choose_device(config['train'].get('device', 'auto')))}.")
     run_test(config, Path(arguments.weights or default))
     # After an error the file stays open, so that the error is written in it too.
     logger.remove(record)

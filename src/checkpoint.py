@@ -16,6 +16,7 @@ from pathlib import Path
 import torch
 from loguru import logger
 
+from hardware import device_of
 from model import build_model, fuse_model
 
 STATEFUL = ("model", "ema", "optimizer", "scheduler")
@@ -79,6 +80,9 @@ def run_state(run: dict, config: dict) -> dict:
 
     state.update({name: run[name] for name in ("epoch", "best", "updates", "history")})
     state["random_state"] = torch.get_rng_state()
+    # A graphics card draws its own random numbers, for the dropout for example.
+    if device_of(run["model"]).type == "cuda":
+        state["card_random_state"] = torch.cuda.get_rng_state()
     state["config"] = config
     return state
 
@@ -188,6 +192,8 @@ def restore(run: dict, path: Path, config: dict) -> None:
     run["scheduler"].base_lrs = [highest] * len(run["scheduler"].base_lrs)
     run.update({name: state[name] for name in ("epoch", "best", "updates", "history")})
     torch.set_rng_state(state["random_state"])
+    if "card_random_state" in state and device_of(run["model"]).type == "cuda":
+        torch.cuda.set_rng_state(state["card_random_state"])
     if validation_pictures(state["config"]) != validation_pictures(config):
         run["best"] = -1.0
         logger.warning(

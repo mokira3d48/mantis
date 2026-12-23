@@ -12,7 +12,7 @@ cuda_install:
 
 rocm_install:
 	uv venv --python 3.10 .venv && \
-	uv pip install --python .venv/bin/python torch==2.14.0 torchvision==0.29.0 --index-url "https://download.pytorch.org/whl/rocm6.3" && \
+	uv pip install --python .venv/bin/python torch==2.14.0 torchvision==0.29.0 --index-url "https://download.pytorch.org/whl/rocm7.2" && \
 	uv pip install --python .venv/bin/python -r requirements.txt
 
 toy_data:

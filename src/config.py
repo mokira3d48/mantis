@@ -15,11 +15,13 @@ from pathlib import Path
 
 import yaml
 
+from hardware import NAMES as DEVICES
+
 SECTIONS = ("data", "model", "train", "eval", "output")
 # The section "data" also holds one section for each thing done with the pictures.
 DATA_PARTS = ("preprocess", "augment", "filter")
 # The section "train" holds these values, and one section for each of its parts.
-TRAIN_VALUES = ("epochs", "threads", "seed")
+TRAIN_VALUES = ("epochs", "threads", "seed", "device")
 TRAIN_PARTS = ("loader", "optimizer", "scheduler", "ema", "loss", "checkpoint")
 
 
@@ -168,6 +170,9 @@ def check_train(train: dict) -> None:
         raise ValueError(f"The section train has unknown settings: {', '.join(extra)}.")
     if missing:
         raise ValueError(f"The section train lacks these sections: {', '.join(missing)}.")
+    # It can be left out, and it is then "auto".
+    if train.get("device", "auto") not in DEVICES:
+        raise ValueError(f"The setting train.device must be one of: {', '.join(DEVICES)}.")
 
 
 def check_rotation(checkpoint: dict) -> None:

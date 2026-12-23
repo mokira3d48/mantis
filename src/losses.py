@@ -46,7 +46,8 @@ def build_targets(boxes: list, side: int, stride: int = STRIDE) -> dict:
         [heat_target(item[0], picture, side, stride) for item, picture in zip(encoded, boxes)]
     )
     rows: torch.Tensor = torch.cat(
-        [torch.full((len(picture),), index) for index, picture in enumerate(boxes)]
+        [torch.full((len(picture),), index, device=picture.device)
+         for index, picture in enumerate(boxes)]
     )
     cells, offsets, sizes = (torch.cat(parts) for parts in zip(*encoded))
 

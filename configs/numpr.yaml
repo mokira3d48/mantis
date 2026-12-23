@@ -101,6 +101,11 @@ train:
   epochs: 150
   threads: 4
   seed: 42
+  # Where the model computes. "auto" takes the graphics card when PyTorch sees
+  # one, and the processor when it sees none. "cpu" always takes the processor.
+  # "cuda" (or "rocm", which means the same) takes the card, and the program
+  # stops when there is none.
+  device: auto
 
   # How the pictures are served to the model. The tests use this section too.
   loader:

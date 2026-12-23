@@ -24,6 +24,7 @@ from checkpoint import load_file, load_model
 from config import read_yaml
 from console import use_loguru
 from decode import detect
+from hardware import as_input, choose_device
 from plots import draw_found
 from preprocess import (fit_picture, frame_of, load_picture, move_boxes,
                         prepare_picture)
@@ -44,11 +45,17 @@ def parse_arguments(words: list | None = None) -> argparse.Namespace:
 def load_reader(settings: dict, weights: Path) -> tuple:
     """Load a saved model, with the cleaning of the pictures it was trained with.
 
-    "settings" is the content of the settings file.
+    "settings" is the content of the settings file. The model is placed on the
+    device named by its "train.device".
     """
     saved: dict = load_file(weights)["config"]
+    device: torch.device = choose_device(settings["train"].get("device", "auto"))
+    model: torch.nn.Module
+    config: dict
 
-    return load_model(weights, {**saved, "eval": settings["eval"], "output": settings["output"]})
+    model, config = load_model(weights, {**saved, "eval": settings["eval"],
+                                         "output": settings["output"]})
+    return model.to(device), config
 
 
 @torch.no_grad()
@@ -60,7 +67,7 @@ def read_characters(model: torch.nn.Module, path: str, config: dict) -> dict:
     """
     settings: dict = config["data"]["preprocess"]
     image: Image.Image = fit_picture(load_picture(path, settings), settings)
-    views: torch.Tensor = torch.from_numpy(prepare_picture(image, settings))[None]
+    views: torch.Tensor = as_input(prepare_picture(image, settings), model)
     frame: np.ndarray = frame_of(image.size[::-1], settings)
     first: dict = detect(model, model(views), config)[0]
     found: dict = surer_reading(model, path, first, frame, config, Stopwatch())

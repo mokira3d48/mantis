@@ -23,6 +23,7 @@ import torch
 from loguru import logger
 
 from checkpoint import load_file
+from hardware import device_of
 from model import classifier_settings, sample_points
 
 # The numbers of the windows of the first layer, and of the other views.
@@ -118,11 +119,12 @@ def box_samples(model: torch.nn.Module, dataset, count: int) -> torch.Tensor:
     rows: list = []
     sample: dict = {}
     features: torch.Tensor = torch.empty(0)
+    device: torch.device = device_of(model)
 
     for index in range(0, len(dataset), step)[:count]:
         sample = dataset[index]
-        features = model(sample["image"][None])["features"]
-        rows.append(sample_points(features[0], sample["boxes"], model.input_size))
+        features = model(sample["image"][None].to(device))["features"]
+        rows.append(sample_points(features[0], sample["boxes"].to(device), model.input_size))
     return torch.cat(rows)
 
 

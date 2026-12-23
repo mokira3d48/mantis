@@ -15,6 +15,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from decode import detect
+from hardware import device_of, move_batch
 from losses import compute_loss
 from metrics import evaluate
 from progress import progress_bar, show_losses
@@ -135,10 +136,13 @@ def train_one_epoch(run: dict, loader: DataLoader, config: dict) -> dict:
     clock: Stopwatch = Stopwatch()
     records: list = []
     batch: dict = {}
+    device: torch.device = device_of(run["model"])
+    moved: dict = {}
 
     run["model"].train()
     for batch in bar:
-        records.append(clock.measure("model", train_step, run, batch, config))
+        moved = clock.measure("prepare", move_batch, batch, device)
+        records.append(clock.measure("model", train_step, run, moved, config))
         clock.add_batch(batch)
         show_losses(bar, average(records), clock.live_fps())
     return {**average(records), **clock.speed()}
@@ -171,9 +175,13 @@ def collect_batch(model: torch.nn.Module, batch: dict, config: dict,
     A nearly square picture is read a second time, widened, as on the final
     machine (see "reading.py"). The computation of the losses is not timed,
     because the final machine does not need it.
+
+    The model receives the tensors on its device. The truths come from the batch
+    as it was, which stays on the processor.
     """
-    outputs: dict = clock.measure("model", model, batch["images"])
-    loss, parts = compute_loss(model, outputs, batch, config)
+    moved: dict = clock.measure("prepare", move_batch, batch, device_of(model))
+    outputs: dict = clock.measure("model", model, moved["images"])
+    loss, parts = compute_loss(model, outputs, moved, config)
     values: dict = {"loss": loss.item(), **{key: value.item() for key, value in parts.items()}}
 
     found: list = clock.measure("decode", detect, model, outputs, config, clock)
